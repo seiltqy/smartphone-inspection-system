@@ -35,7 +35,7 @@ const STATE_LABELS = {
   DEFECTIVE: { text: "機能不良", cls: "badge-ng" },
 };
 
-const MANUAL_ITEMS = [
+const MANUAL_ITEMS_ANDROID = [
   { code: "POWER_BUTTON", label: "電源ボタン" },
   { code: "VOLUME_BUTTON", label: "音量ボタン" },
   { code: "HOME_BUTTON", label: "ホームボタン※" },
@@ -45,6 +45,28 @@ const MANUAL_ITEMS = [
   { code: "RECEIVER", label: "レシーバー" },
   { code: "BLUETOOTH", label: "Bluetooth" },
 ];
+
+const MANUAL_ITEMS_IOS = [
+  { code: "POWER_BUTTON", label: "電源ボタン" },
+  { code: "VOLUME_BUTTON", label: "音量ボタン" },
+  { code: "SILENT_SWITCH", label: "サイレントスイッチ" },
+  { code: "HOME_BUTTON", label: "ホームボタン※" },
+  { code: "VIBRATION", label: "バイブレーション" },
+  { code: "PROXIMITY_SENSOR", label: "近接センサー" },
+  { code: "EARPHONE", label: "イヤホン※" },
+  { code: "RECEIVER", label: "レシーバー" },
+  { code: "CELLULAR_4G_LTE", label: "4G/LTE" },
+  { code: "BLUETOOTH", label: "Bluetooth" },
+  { code: "ACTIVATION_LOCK", label: "アクティベーションロック（「探す」オフ）" },
+];
+
+function currentOsType() {
+  return state.bundle?.os_type || state.selectedConnection?.os_type || "android";
+}
+
+function getManualItems() {
+  return currentOsType() === "ios" ? MANUAL_ITEMS_IOS : MANUAL_ITEMS_ANDROID;
+}
 
 const WEB_RESULT_ITEMS = [
   { code: "DISPLAY_UNIFORMITY", label: "画面の色むら" },
@@ -146,9 +168,10 @@ async function loadStationDevices(scan = true) {
   try {
     const data = await apiFetch(`/station/devices?scan=${scan}`);
     state.connections = data.connections || [];
-    document.getElementById("adb-status-label").textContent = data.adb_available
-      ? "ADB利用可能（接続監視OK）"
-      : "ADB未検出（デモ利用可）";
+    const adbTxt = data.adb_available ? "ADB:OK" : "ADB:未検出";
+    const iosTxt = data.ios_available ? "iOS:OK" : "iOS:未検出";
+    const dbTxt = data.db_backend === "mariadb" ? "DB:MariaDB" : "DB:SQLite";
+    document.getElementById("adb-status-label").textContent = `${adbTxt} / ${iosTxt} / ${dbTxt}`;
     renderStationTable();
   } catch (err) {
     showAlert(`端末一覧の取得に失敗しました: ${err.message}`, "ng");
@@ -169,10 +192,14 @@ function renderStationTable() {
       const actionBtn = c.inspection_id
         ? `<button class="btn btn-sm btn-primary" onclick="resumeInspection(${c.inspection_id}, '${c.current_stage || "LOCK_CHECK"}')">続きから</button>`
         : `<button class="btn btn-sm btn-primary" onclick="startReception(${c.id})">受付する</button>`;
+      const osBadge =
+        c.os_type === "ios"
+          ? `<span class="badge badge-na" style="margin-right:6px;">iPhone</span>`
+          : `<span class="badge badge-info" style="margin-right:6px;">Android</span>`;
       return `
         <tr>
           <td><strong>${c.slot_no}</strong></td>
-          <td>${escapeHtml(c.model_name || "Android端末")} ${c.capacity_gb ? `<span class="muted">(${c.capacity_gb}GB)</span>` : ""}</td>
+          <td>${osBadge}${escapeHtml(c.model_name || "端末")} ${c.capacity_gb ? `<span class="muted">(${c.capacity_gb}GB)</span>` : ""}</td>
           <td><code>${escapeHtml(c.imei || c.serial_number || "-")}</code></td>
           <td>${escapeHtml(stageText)}</td>
           <td><span class="badge ${st.cls}">${escapeHtml(st.text)}</span></td>
@@ -457,7 +484,15 @@ function renderInternalScreen() {
   if (!state.bundle?.inspection) return;
   const insp = state.bundle.inspection;
   const eff = state.bundle.effective_results || {};
+  const isIos = currentOsType() === "ios";
   const deviceWiped = (state.bundle.wipe_events || []).some((w) => w.target === "DEVICE" && w.result === "SUCCESS");
+
+  document.getElementById("btn-run-internal-scan").textContent = isIos
+    ? "pymobiledevice3 で自動取得（iPhone）"
+    : "ADB＋検査アプリで自動取得（Android）";
+  document.getElementById("int-autotest-title").textContent = isIos
+    ? "自動テスト（iPhone：pymobiledevice3）"
+    : "自動テスト（Android 11項目）";
 
   document.getElementById("int-model").textContent = insp.model_name || "-";
   document.getElementById("int-capacity").textContent = insp.capacity_gb ? `${insp.capacity_gb}GB` : "-";
@@ -513,15 +548,26 @@ function renderInternalScreen() {
 
 async function runInternalScan() {
   if (!state.bundle?.inspection) return;
-  showAlert("ADBおよびAndroid検査アプリで端末情報・自動テストを取得しています...", "info");
+  const isIos = currentOsType() === "ios";
+  showAlert(
+    isIos
+      ? "pymobiledevice3 で iPhone の端末情報・セキュリティ・自動テストを取得しています..."
+      : "ADBおよびAndroid検査アプリで端末情報・自動テストを取得しています...",
+    "info"
+  );
   try {
     const data = await apiFetch(`/inspections/${state.bundle.inspection.id}/internal-scan`, {
       method: "POST",
-      body: JSON.stringify({ run_companion_app: true, staff_id: 1 }),
+      body: JSON.stringify({ run_companion_app: !isIos, staff_id: 1 }),
     });
     state.bundle = data.bundle;
     renderInternalScreen();
-    showAlert("内部検査（ADB＋自動テスト）の取得が完了し、DBへ保存しました。", "ok");
+    showAlert(
+      isIos
+        ? "iPhone 内部検査（pymobiledevice3）の取得が完了し、DBへ保存しました。"
+        : "Android 内部検査（ADB＋自動テスト）の取得が完了し、DBへ保存しました。",
+      "ok"
+    );
   } catch (err) {
     showAlert(`内部検査の取得に失敗しました: ${err.message}`, "ng");
   }
@@ -592,7 +638,7 @@ function renderWebResultsTable() {
 
 function renderManualItemsTable() {
   const eff = state.bundle?.effective_results || {};
-  document.getElementById("manual-items-body").innerHTML = MANUAL_ITEMS.map((item) => {
+  document.getElementById("manual-items-body").innerHTML = getManualItems().map((item) => {
     const cur = eff[item.code]?.result || "";
     const radio = (val, label) => `
       <label>
@@ -618,7 +664,7 @@ function renderManualItemsTable() {
 async function saveManualResultsAndNext() {
   if (!state.bundle?.inspection) return;
   const items = [];
-  for (const m of MANUAL_ITEMS) {
+  for (const m of getManualItems()) {
     const checked = document.querySelector(`input[name="manual_${m.code}"]:checked`);
     if (checked) {
       items.push({ item_code: m.code, result: checked.value, value_text: `手動確認: ${checked.value}` });
@@ -655,12 +701,18 @@ function renderNfcBox(sessionData) {
 
 function renderNfcFelicaStatus() {
   const eff = state.bundle?.effective_results || {};
+  const isIos = currentOsType() === "ios";
   const felica = eff.FELICA;
   const nfc = eff.NFC_TAG;
 
-  document.getElementById("felica-idm").textContent = felica?.value_text || "---- ---- ---- ----";
+  document.getElementById("felica-idm").textContent = isIos
+    ? "NFCタグで代用（iPhone）"
+    : felica?.value_text || "---- ---- ---- ----";
   document.getElementById("felica-result-badge").outerHTML = `<span id="felica-result-badge">${resultBadge(felica)}</span>`;
-  document.getElementById("felica-note").textContent = felica?.note || "";
+  document.getElementById("felica-note").textContent = isIos
+    ? "iPhoneはFeliCaリーダー非対応のため右側のNFCタグ読み取りで確認してください"
+    : felica?.note || "";
+  document.getElementById("btn-disable-usb-debug").classList.toggle("hidden", isIos);
 
   document.getElementById("nfc-result-badge").outerHTML = `<span id="nfc-result-badge">${resultBadge(nfc)}</span>`;
 
@@ -746,6 +798,27 @@ document.addEventListener("DOMContentLoaded", () => {
         has_felica: true,
         battery_pct: 92,
         cycle_count: 185,
+      }),
+    });
+    await loadStationDevices(false);
+  });
+  document.getElementById("btn-add-demo-ios").addEventListener("click", async () => {
+    await apiFetch("/station/demo-ios-device", {
+      method: "POST",
+      body: JSON.stringify({
+        product_type: "iPhone14,5",
+        model_name: "iPhone 13",
+        capacity_gb: 128,
+        imei: "356789012345678",
+        os_version: "iOS 17.5",
+        battery_pct: 87,
+        cycle_count: 412,
+        has_passcode: false,
+        has_mdm: false,
+        is_supervised: false,
+        has_jailbreak: false,
+        region_info: "J/A",
+        sim_ready: true,
       }),
     });
     await loadStationDevices(false);

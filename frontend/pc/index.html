@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>中古スマホ検品システム（Android内部検査）</title>
+  <title>中古スマホ検品システム（Android / iPhone 内部検査）</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -12,7 +12,7 @@
     <aside class="sidebar">
       <div class="brand">
         検品システム
-        <small>Android内部検査モジュール</small>
+        <small>内部検査（Android / iPhone）</small>
       </div>
       <ul class="nav-list">
         <li class="nav-item disabled" title="他担当領域（PC-02）">ホーム</li>
@@ -55,9 +55,10 @@
           <div class="page-header">
             <h1 class="page-title">検査台（つないだ端末の一覧）</h1>
             <div class="btn-row">
-              <button class="btn btn-primary" id="btn-scan-usb">USB端末を再スキャン（ADB）</button>
-              <button class="btn" id="btn-add-demo-ok">デモ端末追加（Pixel 8・正常）</button>
-              <button class="btn" id="btn-add-demo-lock">デモ端末追加（Galaxy S23・ロックあり）</button>
+              <button class="btn btn-primary" id="btn-scan-usb">USB端末を再スキャン（Android / iPhone）</button>
+              <button class="btn" id="btn-add-demo-ok">デモAndroid追加（Pixel 8）</button>
+              <button class="btn" id="btn-add-demo-ios">デモiPhone追加（iPhone 13）</button>
+              <button class="btn" id="btn-add-demo-lock">デモロック端末追加（Galaxy S23）</button>
             </div>
           </div>
 
@@ -79,7 +80,7 @@
             </table>
           </div>
           <p class="muted">
-            ※ Android端末は「開発者向けオプション」でUSBデバッグを有効にしてPCに接続してください。複数台同時接続に対応しています。
+            ※ Androidは「USBデバッグを有効化」、iPhoneは画面ロック解除後に「このコンピュータを信頼」をタップして接続してください。OSを自動判別し、同じ手順で複数台同時に検査できます。
           </p>
         </section>
 
@@ -274,7 +275,7 @@
           <div class="page-header">
             <h1 class="page-title">内部検査（端末情報・セキュリティ）</h1>
             <div class="btn-row">
-              <button class="btn btn-primary" id="btn-run-internal-scan">ADB＋検査アプリで自動取得</button>
+              <button class="btn btn-primary" id="btn-run-internal-scan">自動取得を実行</button>
               <button class="btn" id="btn-goto-function-test">次へ（動作テスト）</button>
             </div>
           </div>
@@ -305,7 +306,7 @@
             </div>
 
             <div class="card">
-              <h3>自動テスト（Android 11項目）</h3>
+              <h3 id="int-autotest-title">自動テスト</h3>
               <table class="kv-table">
                 <tbody id="int-autotest-body">
                   <tr><td colspan="2" class="muted">「自動取得」を押してください</td></tr>

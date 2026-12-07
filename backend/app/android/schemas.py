@@ -19,6 +19,22 @@ class DemoDeviceRequest(BaseModel):
     cycle_count: int = Field(default=185, ge=0)
 
 
+class DemoIosDeviceRequest(BaseModel):
+    product_type: str = Field(default="iPhone14,5")
+    model_name: str = Field(default="iPhone 13", max_length=100)
+    capacity_gb: int = Field(default=128)
+    imei: str = Field(default="356789012345678", max_length=15)
+    os_version: str = Field(default="iOS 17.5")
+    battery_pct: int = Field(default=87, ge=0, le=100)
+    cycle_count: int = Field(default=412, ge=0)
+    has_passcode: bool = Field(default=False)
+    has_mdm: bool = Field(default=False)
+    is_supervised: bool = Field(default=False)
+    has_jailbreak: bool = Field(default=False)
+    region_info: str = Field(default="J/A")
+    sim_ready: bool = Field(default=True)
+
+
 class ReceptionCreateRequest(BaseModel):
     connection_id: int
     application_id: int | None = None

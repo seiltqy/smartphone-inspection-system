@@ -17,8 +17,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
 from app.android.adb_client import AdbClient, parse_parcel_string, round_storage_gb  # noqa: E402
-from app.android.db import AndroidInspectionDB  # noqa: E402
+from app.android.db import AndroidInspectionDB, MARIADB_SCHEMA_PATH, _split_sql_script  # noqa: E402
 from app.android.router import create_android_router  # noqa: E402
+from app.ios.ios_client import IosClient  # noqa: E402
 
 
 class SyncAsgiClient:
@@ -49,8 +50,9 @@ class SyncAsgiClient:
 def client(tmp_path: Path) -> SyncAsgiClient:
     db = AndroidInspectionDB(db_path=tmp_path / "test_android.sqlite3")
     adb = AdbClient(adb_path=None)  # テストでは実機ADB非依存で検証
+    ios = IosClient(exe_path="")  # テストでは実機pymobiledevice3非依存で検証
     app = FastAPI()
-    app.include_router(create_android_router(db=db, adb=adb))
+    app.include_router(create_android_router(db=db, adb=adb, ios=ios))
     app.mount("/pc", StaticFiles(directory=str(REPO_ROOT / "frontend" / "pc"), html=True), name="pc_ui")
     app.mount(
         "/web-test",
@@ -238,3 +240,66 @@ def test_frontend_ui_pages_served(client: SyncAsgiClient):
     for url in ("/pc/index.html", "/pc/styles.css", "/pc/app.js", "/web-test/index.html", "/web-test/nfc.html"):
         res = client.get(url)
         assert res.status_code == 200, f"Failed to load {url}"
+
+
+def test_full_ios_inspection_flow(client: SyncAsgiClient):
+    """諏訪さんのiPhone検査コード（pymobiledevice3）統合フローを検証する。"""
+    # 1. PC-03: デモiPhone端末接続
+    res = client.post(
+        "/api/android/station/demo-ios-device",
+        json={"model_name": "iPhone 13", "capacity_gb": 128, "imei": "356789012345678"},
+    )
+    assert res.status_code == 200
+    conns = res.json()["connections"]
+    assert len(conns) == 1
+    assert conns[0]["os_type"] == "ios"
+    conn_id = conns[0]["id"]
+
+    # 2. PC-04: iPhone用サンプル申込検索＆受付登録
+    search = client.get("/api/android/applications/search", params={"application_no": "A0000000001"})
+    assert search.status_code == 200
+    app_id = search.json()["applications"][0]["id"]
+
+    rec = client.post("/api/android/receptions", json={"connection_id": conn_id, "application_id": app_id})
+    assert rec.status_code == 200
+    bundle = rec.json()
+    assert bundle["os_type"] == "ios"
+    insp_id = bundle["inspection"]["id"]
+    assert bundle["effective_results"]["FELICA"]["result"] == "NA"
+
+    # 3. PC-05: iPhoneロック確認（パスコード・MDM/監視）
+    lk = client.post(f"/api/android/inspections/{insp_id}/lock-check")
+    assert lk.status_code == 200
+    assert lk.json()["lock_status"]["os_type"] == "ios"
+    assert lk.json()["lock_status"]["mdm_enrolled"] is False
+
+    # 4. PC-18: 初期化
+    rst = client.post(f"/api/android/inspections/{insp_id}/reset", json={"execute_real_reset": False})
+    assert rst.status_code == 200
+    assert rst.json()["reset_job"]["status"] == "SUCCEEDED"
+
+    # 5. PC-07: iPhone内部検査（pymobiledevice3 自動6項目＋MDM）
+    scan = client.post(f"/api/android/inspections/{insp_id}/internal-scan", json={"run_companion_app": False})
+    assert scan.status_code == 200
+    assert scan.json()["scan"]["os_type"] == "ios"
+    b = scan.json()["bundle"]
+    assert b["inspection"]["battery_pct"] == 87
+    assert b["inspection"]["cycle_count"] == 412
+    eff = b["effective_results"]
+    for code in ("BATTERY", "JAILBREAK_ROOT", "TECH_COMPLIANCE", "CONNECTOR", "WIFI", "SIM_RECOGNITION", "MDM"):
+        assert eff[code]["result"] == "PASS", f"Expected PASS for {code}, got {eff[code]}"
+    assert eff["SPEAKER"]["result"] == "UNKNOWN"
+    assert eff["MICROPHONE"]["result"] == "UNKNOWN"
+
+    # 6. PC-09: iPhoneはFeliCa非対応(NA)＆NFCタグで代用
+    fel = client.post(f"/api/android/inspections/{insp_id}/felica-read", json={"demo": True})
+    assert fel.status_code == 200
+    assert fel.json()["bundle"]["effective_results"]["FELICA"]["result"] == "NA"
+
+
+def test_mariadb_schema_file_and_splitter():
+    """後藤さんのMariaDB対応ローダーが18テーブルのDDLを正しく分割できることを確認。"""
+    assert MARIADB_SCHEMA_PATH.is_file()
+    statements = _split_sql_script(MARIADB_SCHEMA_PATH.read_text(encoding="utf-8"))
+    create_tables = [s for s in statements if s.upper().startswith("CREATE TABLE")]
+    assert len(create_tables) == 18

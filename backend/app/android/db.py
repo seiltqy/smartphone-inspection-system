@@ -553,15 +553,16 @@ class AndroidInspectionDB:
             """,
             (sha256_hex("demo-inspector-password"), now, sha256_hex("demo-admin-password"), now),
         )
-        # 資料PC-04に準拠したサンプル仮査定・買取申込
+        # 資料PC-04に準拠したサンプル仮査定・買取申込（Android / iPhone両対応）
         conn.execute(
             """
             INSERT INTO pre_appraisals (id, model_name, capacity_gb, color, grade, amount_yen, assessed_at)
             VALUES
                 (1, 'Google Pixel 8', 128, 'Obsidian', 'B', 38000, ?),
-                (2, 'Galaxy S23', 256, 'Phantom Black', 'A', 52000, ?)
+                (2, 'Galaxy S23', 256, 'Phantom Black', 'A', 52000, ?),
+                (3, 'iPhone 13', 128, 'Midnight', 'B', 42000, ?)
             """,
-            (now, now),
+            (now, now, now),
         )
         conn.execute(
             """
@@ -569,9 +570,10 @@ class AndroidInspectionDB:
                 (id, application_no, appraisal_id, applicant_name, applicant_email, declared_imei, submitted_at)
             VALUES
                 (1, 'A0000000002', 1, '文教太郎', 'seller-pixel@example.com', '351234567890123', ?),
-                (2, 'A0000000003', 2, '文教花子', 'seller-galaxy@example.com', '359876543210987', ?)
+                (2, 'A0000000003', 2, '文教花子', 'seller-galaxy@example.com', '359876543210987', ?),
+                (3, 'A0000000001', 3, '文教一郎', 'seller-iphone@example.com', '356789012345678', ?)
             """,
-            (now, now),
+            (now, now, now),
         )
 
     def _log_audit(
@@ -833,16 +835,49 @@ class AndroidInspectionDB:
             )
             inspection_id = int(cur_insp.lastrowid)
 
-            # Android対象外2項目（サイレントスイッチ・3Dタッチ）を初期記録
-            for na_code in ("SILENT_SWITCH", "FORCE_TOUCH"):
+            # OSごとの対象外項目を初期記録（Android: サイレントスイッチ/3Dタッチ、iPhone: FeliCaはNFCで代用）
+            os_type = str(info.get("os_type") or "").lower()
+            is_ios = (
+                os_type == "ios"
+                or (os_version and "ios" in str(os_version).lower())
+                or (model_name and "iphone" in str(model_name).lower())
+            )
+            if is_ios:
                 conn.execute(
                     """
                     INSERT INTO inspection_results
                         (inspection_id, item_code, source, result, value_text, note, recorded_by, recorded_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, 'FELICA', ?, ?, ?, ?, ?, ?)
                     """,
-                    (inspection_id, na_code, SOURCE_AUTO, RESULT_NA, "Android非搭載", "Android対象外項目", staff_id, now),
+                    (
+                        inspection_id,
+                        SOURCE_AUTO,
+                        RESULT_NA,
+                        "iPhoneはNFCタグ読み取りで代用",
+                        "iPhone仕様（Wallet未登録時はFeliCaリーダー非応答）",
+                        staff_id,
+                        now,
+                    ),
                 )
+            else:
+                for na_code in ("SILENT_SWITCH", "FORCE_TOUCH"):
+                    conn.execute(
+                        """
+                        INSERT INTO inspection_results
+                            (inspection_id, item_code, source, result, value_text, note, recorded_by, recorded_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            inspection_id,
+                            na_code,
+                            SOURCE_AUTO,
+                            RESULT_NA,
+                            "Android非搭載",
+                            "Android対象外項目",
+                            staff_id,
+                            now,
+                        ),
+                    )
 
             conn.execute(
                 """
