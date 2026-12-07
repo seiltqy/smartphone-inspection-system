@@ -25,6 +25,19 @@
 
 > ※ ルート直下にある `v1_check.py` / `v7_check.py` は既存の技術検証用スクリプトです。
 
+## XAMPPデータベース
+
+DB設計書の18テーブル・160論理項目に準拠した XAMPP MariaDB 10.4 用DDLを `db/mysql/schema.sql` に配置しています。
+
+```powershell
+Copy-Item .env.example .env
+C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE IF NOT EXISTS smartphone_inspection CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+Get-Content -Raw db\mysql\schema.sql | C:\xampp\mysql\bin\mysql.exe -u root smartphone_inspection
+python scripts/validate_mysql_schema.py
+```
+
+先にXAMPP Control Panelから「MySQL」を起動してください。バックエンドは環境変数またはリポジトリ直下の `.env` にある `DATABASE_URL` を読み込み、XAMPPのMariaDBへ接続します。どちらにも設定がない場合は従来の開発用SQLiteを使用します。詳しくは `db/mysql/README.md` を参照してください。
+
 ---
 
 ## Gitの運用ルール（初心者向け最低限ルール）

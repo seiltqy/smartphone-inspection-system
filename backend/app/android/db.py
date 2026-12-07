@@ -1,8 +1,8 @@
-"""DB設計書（E001〜E020・制約R01〜R14）に準拠したSQLiteデータベース層。
+"""DB設計書（E001〜E020・制約R01〜R14）に準拠したSQLite/MariaDBデータベース層。
 
 後藤さん担当の `db/` や `backend/app/models/` と衝突しないよう、Androidモジュール内で完結させつつ
 テーブル名・カラム名・複合FK・CHECK制約・業務ルール（R01〜R14）を設計書通り厳密に実装している。
-将来PostgreSQL/SQLAlchemyへ移行する際もテーブル・カラム定義が一致するためそのまま統合可能。
+`DATABASE_URL` がXAMPP MariaDBを指す場合はMariaDB 10.4用DDLを使用し、未設定時は開発用SQLiteを使用する。
 """
 
 from __future__ import annotations
@@ -10,12 +10,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .constants import (
     LOCK_ROUTE_DEFECTIVE,
@@ -39,6 +41,9 @@ from .constants import (
 )
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "android_inspection_dev.sqlite3"
+MARIADB_SCHEMA_PATH = Path(__file__).resolve().parents[3] / "db" / "mysql" / "schema.sql"
+LOCAL_ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
+MYSQL_COMPATIBLE_SCHEMES = {"mysql", "mysql+pymysql", "mariadb", "mariadb+pymysql"}
 
 
 def utc_now_iso() -> str:
@@ -48,6 +53,23 @@ def utc_now_iso() -> str:
 
 def sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def configured_database_url() -> str | None:
+    """環境変数、またはリポジトリ直下の.envからDATABASE_URLを取得する。"""
+    environment_value = os.environ.get("DATABASE_URL")
+    if environment_value:
+        return environment_value
+    if not LOCAL_ENV_PATH.is_file():
+        return None
+    for raw_line in LOCAL_ENV_PATH.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() == "DATABASE_URL":
+            return value.strip().strip("'\"") or None
+    return None
 
 
 SCHEMA_SQL = """
@@ -358,20 +380,147 @@ class DomainRuleError(Exception):
         self.status_code = status_code
 
 
+def _split_sql_script(script: str) -> list[str]:
+    """単純なDDLファイルをMySQLへ順番に渡せる文へ分割する。"""
+    without_comments = "\n".join(
+        line for line in script.splitlines() if not line.lstrip().startswith("--")
+    )
+    return [statement.strip() for statement in without_comments.split(";") if statement.strip()]
+
+
+def _mysql_parameter(value: Any) -> Any:
+    """UTC ISO文字列をMySQL DATETIMEへ渡せるdatetimeへ変換する。"""
+    if isinstance(value, str) and re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z", value
+    ):
+        return datetime.fromisoformat(value[:-1])
+    return value
+
+
+def _portable_row(row: dict[str, Any]) -> dict[str, Any]:
+    """MySQLのDATETIMEを既存SQLite経路と同じUTC ISO文字列にそろえる。"""
+    result: dict[str, Any] = {}
+    for key, value in row.items():
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            else:
+                value = value.astimezone(timezone.utc)
+            value = value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        result[key] = value
+    return result
+
+
+class _BufferedResult:
+    """sqlite3.Cursor互換の最小限の結果オブジェクト。"""
+
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        lastrowid: int | None,
+        rowcount: int,
+    ) -> None:
+        self._rows = rows
+        self._index = 0
+        self.lastrowid = lastrowid
+        self.rowcount = rowcount
+
+    def fetchone(self) -> dict[str, Any] | None:
+        if self._index >= len(self._rows):
+            return None
+        row = self._rows[self._index]
+        self._index += 1
+        return row
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        rows = self._rows[self._index :]
+        self._index = len(self._rows)
+        return rows
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+class _MySQLConnection:
+    """既存のqmark SQLをXAMPP MariaDBへ橋渡しする薄いDB-APIアダプター。"""
+
+    def __init__(self, database_url: str) -> None:
+        try:
+            import pymysql
+            from pymysql.cursors import DictCursor
+        except ImportError as exc:
+            raise RuntimeError(
+                "MySQLを使用するには `pip install -r backend/requirements.txt` を実行してください。"
+            ) from exc
+
+        parsed = urlparse(database_url)
+        if parsed.scheme not in MYSQL_COMPATIBLE_SCHEMES:
+            raise ValueError("DATABASE_URLはmysql+pymysql://またはmariadb+pymysql://を指定してください。")
+        database = unquote(parsed.path.lstrip("/"))
+        if not database:
+            raise ValueError("DATABASE_URLにデータベース名がありません。")
+        query = parse_qs(parsed.query)
+        charset = query.get("charset", ["utf8mb4"])[0]
+        self._connection = pymysql.connect(
+            host=parsed.hostname or "127.0.0.1",
+            port=parsed.port or 3306,
+            user=unquote(parsed.username or ""),
+            password=unquote(parsed.password or ""),
+            database=database,
+            charset=charset,
+            cursorclass=DictCursor,
+            autocommit=False,
+        )
+
+    def execute(self, sql: str, parameters: Any = ()) -> _BufferedResult:
+        mysql_sql = sql.replace("?", "%s")
+        params = tuple(_mysql_parameter(value) for value in parameters)
+        with self._connection.cursor() as cursor:
+            cursor.execute(mysql_sql, params)
+            rows = (
+                [_portable_row(dict(row)) for row in cursor.fetchall()]
+                if cursor.description
+                else []
+            )
+            return _BufferedResult(rows, cursor.lastrowid, cursor.rowcount)
+
+    def executescript(self, script: str) -> None:
+        for statement in _split_sql_script(script):
+            self.execute(statement)
+
+    def commit(self) -> None:
+        self._connection.commit()
+
+    def rollback(self) -> None:
+        self._connection.rollback()
+
+    def close(self) -> None:
+        self._connection.close()
+
+
 class AndroidInspectionDB:
     """Android内部検査フローのDB操作を提供するリポジトリクラス。"""
 
     def __init__(self, db_path: str | Path | None = None):
+        self.database_url = None if db_path is not None else configured_database_url()
         env_path = os.environ.get("ANDROID_INSPECTION_DB_PATH")
-        self.db_path = Path(db_path) if db_path else Path(env_path or DEFAULT_DB_PATH)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db_path = None
+        if self.database_url:
+            if urlparse(self.database_url).scheme not in MYSQL_COMPATIBLE_SCHEMES:
+                raise ValueError("DATABASE_URLはmysql+pymysql://またはmariadb+pymysql://を指定してください。")
+        else:
+            self.db_path = Path(db_path) if db_path else Path(env_path or DEFAULT_DB_PATH)
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.init_db()
 
     @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
+    def connect(self) -> Iterator[Any]:
+        if self.database_url:
+            conn: Any = _MySQLConnection(self.database_url)
+        else:
+            conn = sqlite3.connect(str(self.db_path))
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
         try:
             yield conn
             conn.commit()
@@ -383,10 +532,13 @@ class AndroidInspectionDB:
 
     def init_db(self) -> None:
         with self.connect() as conn:
-            conn.executescript(SCHEMA_SQL)
+            if self.database_url:
+                conn.executescript(MARIADB_SCHEMA_PATH.read_text(encoding="utf-8"))
+            else:
+                conn.executescript(SCHEMA_SQL)
             self._seed_defaults(conn)
 
-    def _seed_defaults(self, conn: sqlite3.Connection) -> None:
+    def _seed_defaults(self, conn: Any) -> None:
         """開発・画面確認用の初期データ（画面レイアウト資料の文教太郎・サンプル申込）を初回のみ作成。"""
         row = conn.execute("SELECT COUNT(*) AS cnt FROM accounts").fetchone()
         if row and row["cnt"] > 0:
@@ -424,7 +576,7 @@ class AndroidInspectionDB:
 
     def _log_audit(
         self,
-        conn: sqlite3.Connection,
+        conn: Any,
         actor_id: int | None,
         actor_type: str,
         action_code: str,
@@ -444,7 +596,7 @@ class AndroidInspectionDB:
 
     def _start_or_switch_stage(
         self,
-        conn: sqlite3.Connection,
+        conn: Any,
         device_id: int,
         inspection_id: int | None,
         staff_id: int,
@@ -468,7 +620,7 @@ class AndroidInspectionDB:
             (inspection_id, device_id, staff_id, stage_code, now),
         )
 
-    def _assert_inspection_editable(self, conn: sqlite3.Connection, inspection_id: int) -> sqlite3.Row:
+    def _assert_inspection_editable(self, conn: Any, inspection_id: int) -> Any:
         """R07: 在庫で採用済みの検査結果は変更禁止。"""
         insp = conn.execute("SELECT * FROM inspections WHERE id = ?", (inspection_id,)).fetchone()
         if not insp:
@@ -1315,7 +1467,7 @@ class AndroidInspectionDB:
         with self.connect() as conn:
             return self._get_inspection_bundle(conn, inspection_id)
 
-    def _get_inspection_bundle(self, conn: sqlite3.Connection, inspection_id: int) -> dict[str, Any]:
+    def _get_inspection_bundle(self, conn: Any, inspection_id: int) -> dict[str, Any]:
         insp = conn.execute("SELECT * FROM inspections WHERE id = ?", (inspection_id,)).fetchone()
         if not insp:
             raise DomainRuleError("NOT_FOUND", f"検査ID {inspection_id} が見つかりません。", 404)

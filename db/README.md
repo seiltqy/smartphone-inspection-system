@@ -2,7 +2,9 @@
 
 **担当：後藤**
 
-PostgreSQL / SQLite 用のテーブル定義SQL、マイグレーションスクリプト、テスト用シードデータなどを配置するフォルダです。
+XAMPP MariaDB / SQLite 用のテーブル定義SQL、マイグレーションスクリプト、テスト用シードデータなどを配置するフォルダです。
+
+XAMPP MariaDB 10.4用DDLは `mysql/schema.sql` にあります。XAMPP Control Panelから「MySQL」を起動し、DDLを取り込むと18テーブルが作成されます。接続方法と制約の実装方針は `mysql/README.md` を参照してください。
 
 ## 設計書準拠対象エンティティ（18テーブル）
 - `E001`: `accounts`（アカウント）
