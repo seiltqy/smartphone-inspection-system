@@ -1,7 +1,7 @@
 """Gemini Vision REST API クライアント（外観検査の傷・割れ・へこみ検出）。
 
 - 環境変数または `.env` の `GEMINI_API_KEY` を読み込み、`httpx` で直接 Gemini API を呼び出す。
-- 元画像＋OpenCV/Pillow傷強調画像の2枚を同時送信し、DB設計書 E008 (`defects`) と完全一致する
+- 元画像＋OpenCV傷強調画像の2枚を同時送信し、DB設計書 E008 (`defects`) と完全一致する
   構造化JSON（種別・正規化座標 x, y, width, height・信頼度）を取得する。
 """
 

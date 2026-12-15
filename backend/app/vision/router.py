@@ -20,11 +20,11 @@ from ..android.db import AndroidInspectionDB, DomainRuleError
 from .gemini_client import detect_defects_with_gemini, get_gemini_model, is_gemini_configured
 from .grader import calculate_nicosuma_grade
 from .preprocessor import (
-    HAS_OPENCV,
     assess_image_quality,
     create_enhanced_image_bytes,
     detect_defects_local,
     generate_demo_phone_image,
+    get_opencv_version,
     prepare_jpeg_bytes,
 )
 from .slots import DEFECT_TYPE_LABELS, FACES, LIGHTS, SLOT_DEFINITIONS
@@ -74,9 +74,8 @@ def create_vision_router(
     def _run_defect_detection(image_path: Path, slot_no: int) -> tuple[str, list[dict[str, Any]]]:
         gem = detect_defects_with_gemini(image_path, slot_no)
         if gem is not None:
-            return gem["engine"], gem["defects"]
-        local_engine = "opencv-local" if HAS_OPENCV else "pillow-local"
-        return local_engine, detect_defects_local(image_path)
+            return f"opencv+{gem['engine']}", gem["defects"]
+        return "opencv-local", detect_defects_local(image_path)
 
     def _recompute_ai_grade(inspection_id: int) -> dict[str, Any]:
         summary = _db.get_appearance_summary(inspection_id)
@@ -111,12 +110,13 @@ def create_vision_router(
         summary["slots_detail"] = enriched_slots
         summary["grade_explanation"] = summary.get("grade_explanation") or grade_info["reason"]
         summary["engine_mode"] = (
-            f"gemini:{get_gemini_model()}"
+            f"OpenCV + gemini:{get_gemini_model()}"
             if is_gemini_configured()
-            else ("opencv-local" if HAS_OPENCV else "pillow-local")
+            else "opencv-local"
         )
         summary["gemini_configured"] = is_gemini_configured()
-        summary["opencv_available"] = HAS_OPENCV
+        summary["opencv_available"] = True
+        summary["opencv_version"] = get_opencv_version()
         return summary
 
     @router.get("/meta")
@@ -126,13 +126,14 @@ def create_vision_router(
             "lights": LIGHTS,
             "slots": SLOT_DEFINITIONS,
             "defect_labels": DEFECT_TYPE_LABELS,
-            "opencv_available": HAS_OPENCV,
+            "opencv_available": True,
+            "opencv_version": get_opencv_version(),
             "gemini_configured": is_gemini_configured(),
             "gemini_model": get_gemini_model(),
             "engine_mode": (
-                f"gemini:{get_gemini_model()}"
+                f"OpenCV + gemini:{get_gemini_model()}"
                 if is_gemini_configured()
-                else ("opencv-local" if HAS_OPENCV else "pillow-local")
+                else "opencv-local"
             ),
         }
 

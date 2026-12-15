@@ -48,7 +48,9 @@ class SyncAsgiClient:
 
 
 @pytest.fixture()
-def client(tmp_path: Path) -> SyncAsgiClient:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SyncAsgiClient:
+    # 自動テストでは外部API通信を行わず OpenCV ローカル検出を決定的に検証する
+    monkeypatch.setattr("app.vision.router.detect_defects_with_gemini", lambda image_path, slot_no: None)
     db = AndroidInspectionDB(db_path=tmp_path / "test_android.sqlite3")
     adb = AdbClient(adb_path=None)  # テストでは実機ADB非依存で検証
     ios = IosClient(exe_path="")  # テストでは実機pymobiledevice3非依存で検証
@@ -321,7 +323,11 @@ def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
     # 1. デモ12枚撮影（grade_bシナリオ：スロット7が暗いブレ写真 RETAKE_NEEDED、スロット2に傷・へこみ）
     cap = client.post(f"/api/vision/inspections/{insp_id}/demo-capture", json={"scenario": "grade_b"})
     assert cap.status_code == 200
+    assert cap.json()["engines_used"] == ["opencv-local"]
     ap = cap.json()["appearance"]
+    assert ap["opencv_available"] is True
+    assert ap["opencv_version"]
+    assert "opencv" in ap["engine_mode"].lower()
     assert ap["captured_count"] == 12
     assert 7 in ap["retake_slots"]
     assert ap["slots_detail"]["7"]["photo"]["quality_status"] == "RETAKE_NEEDED"

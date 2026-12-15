@@ -1,4 +1,4 @@
-"""外観検査・画像判定AIモジュール（OpenCV/Pillow前処理 ＋ Gemini Vision API）。"""
+"""外観検査・画像判定AIモジュール（OpenCV前処理 ＋ Gemini Vision API）。"""
 
 from .router import create_vision_router
 

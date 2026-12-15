@@ -12,8 +12,7 @@ pymysql>=1.1.1
 pymobiledevice3
 pyscard
 
-# Vision / Inspection AI
-pillow>=10.0.0
-opencv-python
+# Vision / Inspection AI (OpenCV必須)
+opencv-python>=4.10.0
+numpy>=1.26.0
 onnxruntime
-numpy
