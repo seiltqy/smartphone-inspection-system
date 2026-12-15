@@ -36,6 +36,7 @@ from .schemas import (
     FelicaReadRequest,
     FelicaWipeRequest,
     InternalScanRequest,
+    InventoryRegisterRequest,
     LinkApplicationRequest,
     LockRouteRequest,
     ManualResultsRequest,
@@ -580,6 +581,31 @@ def create_android_router(
         if os_type == "ios":
             return {"ok": True, "message": "iPhoneはUSBデバッグ設定がないため操作不要です。"}
         return _adb.disable_usb_debugging(serial)
+
+    # ------------------------------------------------------------------ PC-11 / PC-12: 総合判定・在庫登録
+    @router.get("/inspections/{inspection_id}/decision-summary")
+    def get_decision_summary(inspection_id: int):
+        try:
+            return _db.get_decision_summary(inspection_id)
+        except DomainRuleError as exc:
+            raise _handle_domain_error(exc)
+
+    @router.post("/inspections/{inspection_id}/register-inventory")
+    def register_inventory(inspection_id: int, body: InventoryRegisterRequest):
+        try:
+            res = _db.register_inventory(
+                inspection_id=inspection_id,
+                carrier=body.carrier,
+                carrier_result=body.carrier_result,
+                buy_amount_yen=body.buy_amount_yen,
+                sell_amount_yen=body.sell_amount_yen,
+                sale_grade=body.sale_grade,
+                staff_id=body.staff_id,
+            )
+            res["bundle"] = _attach_os_to_bundle(_db.get_inspection_bundle(inspection_id), _ios)
+            return res
+        except DomainRuleError as exc:
+            raise _handle_domain_error(exc)
 
     # ------------------------------------------------------------------ WP-01〜WP-05: 端末側 Web検査API
     @router.get("/web-sessions/{token}")

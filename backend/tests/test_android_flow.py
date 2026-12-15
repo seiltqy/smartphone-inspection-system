@@ -20,6 +20,7 @@ from app.android.adb_client import AdbClient, parse_parcel_string, round_storage
 from app.android.db import AndroidInspectionDB, MARIADB_SCHEMA_PATH, _split_sql_script  # noqa: E402
 from app.android.router import create_android_router  # noqa: E402
 from app.ios.ios_client import IosClient  # noqa: E402
+from app.vision.router import create_vision_router  # noqa: E402
 
 
 class SyncAsgiClient:
@@ -53,6 +54,7 @@ def client(tmp_path: Path) -> SyncAsgiClient:
     ios = IosClient(exe_path="")  # テストでは実機pymobiledevice3非依存で検証
     app = FastAPI()
     app.include_router(create_android_router(db=db, adb=adb, ios=ios))
+    app.include_router(create_vision_router(db=db, storage_dir=tmp_path / "photos"))
     app.mount("/pc", StaticFiles(directory=str(REPO_ROOT / "frontend" / "pc"), html=True), name="pc_ui")
     app.mount(
         "/web-test",
@@ -303,3 +305,173 @@ def test_mariadb_schema_file_and_splitter():
     statements = _split_sql_script(MARIADB_SCHEMA_PATH.read_text(encoding="utf-8"))
     create_tables = [s for s in statements if s.upper().startswith("CREATE TABLE")]
     assert len(create_tables) == 18
+
+
+def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
+    """外観検査（PC-10 / PC-21）：12枚撮影・暗さブレ検出・R06撮り直し・傷検出・等級確定理由必須を検証。"""
+    conn_id = client.post(
+        "/api/android/station/demo-device",
+        json={"model_name": "Google Pixel 8", "capacity_gb": 128},
+    ).json()["connections"][0]["id"]
+    insp_id = client.post(
+        "/api/android/receptions",
+        json={"connection_id": conn_id, "application_id": None},
+    ).json()["inspection"]["id"]
+
+    # 1. デモ12枚撮影（grade_bシナリオ：スロット7が暗いブレ写真 RETAKE_NEEDED、スロット2に傷・へこみ）
+    cap = client.post(f"/api/vision/inspections/{insp_id}/demo-capture", json={"scenario": "grade_b"})
+    assert cap.status_code == 200
+    ap = cap.json()["appearance"]
+    assert ap["captured_count"] == 12
+    assert 7 in ap["retake_slots"]
+    assert ap["slots_detail"]["7"]["photo"]["quality_status"] == "RETAKE_NEEDED"
+    assert ap["slots_detail"]["2"]["photo"]["quality_status"] == "ACCEPTED"
+    assert len(ap["slots_detail"]["2"]["photo"]["defects"]) >= 1
+    assert ap["ai_grade"] in ("A", "B", "C")
+
+    # 2. 元画像と傷強調画像の両方が配信される（PC-21対応）
+    photo_id = ap["slots_detail"]["2"]["photo"]["id"]
+    img_res = client.get(f"/api/vision/photos/{photo_id}/image")
+    assert img_res.status_code == 200
+    assert img_res.headers["content-type"] == "image/jpeg"
+    enh_res = client.get(f"/api/vision/photos/{photo_id}/image", params={"enhanced": "true"})
+    assert enh_res.status_code == 200
+    assert enh_res.headers["content-type"] == "image/jpeg"
+
+    # 3. R06: スロット7を撮り直し（attempt_no=2、ACCEPTEDへ昇格し12枚全採用になる）
+    retake = client.post(
+        f"/api/vision/inspections/{insp_id}/demo-capture",
+        json={"scenario": "retake_clean", "slot_no": 7},
+    )
+    assert retake.status_code == 200
+    ap2 = retake.json()["appearance"]
+    assert ap2["slots_detail"]["7"]["photo"]["attempt_no"] == 2
+    assert ap2["slots_detail"]["7"]["photo"]["quality_status"] == "ACCEPTED"
+    assert ap2["accepted_count"] == 12
+
+    # 4. E005制約: AI等級から別等級へ変更する際に理由なしは400拒否
+    ai_grade = ap2["ai_grade"]
+    diff_grade = "A" if ai_grade != "A" else "B"
+    bad_confirm = client.post(
+        f"/api/vision/inspections/{insp_id}/confirm-grade",
+        json={"verified_grade": diff_grade, "grade_reason": ""},
+    )
+    assert bad_confirm.status_code == 400
+    assert bad_confirm.json()["detail"]["code"] == "R_GRADE_REASON_REQUIRED"
+
+    # 理由ありなら確定成功
+    ok_confirm = client.post(
+        f"/api/vision/inspections/{insp_id}/confirm-grade",
+        json={"verified_grade": diff_grade, "grade_reason": "目視確認により軽微と判断"},
+    )
+    assert ok_confirm.status_code == 200
+    assert ok_confirm.json()["appearance"]["verified_grade"] == diff_grade
+    assert ok_confirm.json()["bundle"]["effective_results"]["APPEARANCE"]["result"] == "PASS"
+
+
+def test_decision_and_inventory_registration_rules(client: SyncAsgiClient):
+    """PC-11 / PC-12: 未確認ブロック・R08価格/販売等級必須・R09在庫/履歴同時登録・R07確定後保護を検証。"""
+    conn_id = client.post(
+        "/api/android/station/demo-device",
+        json={"model_name": "Google Pixel 8", "capacity_gb": 128, "imei": "351234567890123"},
+    ).json()["connections"][0]["id"]
+    insp_id = client.post(
+        "/api/android/receptions",
+        json={"connection_id": conn_id, "application_id": 1},
+    ).json()["inspection"]["id"]
+
+    # 未確認項目が残っている状態では can_register=False で在庫登録拒否
+    dec0 = client.get(f"/api/android/inspections/{insp_id}/decision-summary").json()
+    assert dec0["can_register"] is False
+    assert len(dec0["unconfirmed_items"]) > 0
+    blocked = client.post(
+        f"/api/android/inspections/{insp_id}/register-inventory",
+        json={
+            "carrier": "SIMフリー",
+            "carrier_result": "○",
+            "buy_amount_yen": 18000,
+            "sell_amount_yen": 29800,
+            "sale_grade": "B",
+        },
+    )
+    assert blocked.status_code == 400
+    assert blocked.json()["detail"]["code"] == "UNCONFIRMED_ITEMS"
+
+    # 全工程の必須確認項目を完了させる（内部検査＋Web検査＋手動＋FeliCa＋NFC＋外観確定）
+    client.post(f"/api/android/inspections/{insp_id}/internal-scan", json={"run_companion_app": True})
+    ws_tok = client.post(
+        f"/api/android/inspections/{insp_id}/web-sessions", json={"purpose": "DEVICE_TEST"}
+    ).json()["session"]["token"]
+    client.post(
+        f"/api/android/web-sessions/{ws_tok}/submit",
+        json={
+            "submission_key": "sub-full-01",
+            "items": [
+                {"item_code": "DISPLAY_UNIFORMITY", "result": "PASS"},
+                {"item_code": "TOUCHSCREEN", "result": "PASS"},
+                {"item_code": "CAMERA_REAR", "result": "PASS"},
+            ],
+        },
+    )
+    client.post(
+        f"/api/android/inspections/{insp_id}/manual-results",
+        json={
+            "items": [
+                {"item_code": "POWER_BUTTON", "result": "PASS"},
+                {"item_code": "VOLUME_BUTTON", "result": "PASS"},
+                {"item_code": "VIBRATION", "result": "PASS"},
+                {"item_code": "PROXIMITY_SENSOR", "result": "PASS"},
+                {"item_code": "RECEIVER", "result": "PASS"},
+                {"item_code": "BLUETOOTH", "result": "PASS"},
+            ],
+            "advance_to_nfc": True,
+        },
+    )
+    client.post(f"/api/android/inspections/{insp_id}/felica-read", json={"demo": True})
+    nfc_tok = client.post(
+        f"/api/android/inspections/{insp_id}/web-sessions", json={"purpose": "NFC"}
+    ).json()["session"]["token"]
+    client.post(
+        f"/api/android/web-sessions/{nfc_tok}/nfc",
+        json={"submission_key": "nfc-full-01", "tag_id": "1"},
+    )
+    client.post(f"/api/vision/inspections/{insp_id}/demo-capture", json={"scenario": "grade_a"})
+    client.post(
+        f"/api/vision/inspections/{insp_id}/confirm-grade",
+        json={"verified_grade": "A", "grade_reason": None},
+    )
+
+    dec1 = client.get(f"/api/android/inspections/{insp_id}/decision-summary").json()
+    assert dec1["can_register"] is True
+    assert dec1["unconfirmed_items"] == []
+    assert dec1["three_star_status"] == "PENDING"
+
+    # R08: 在庫登録（販売等級B、外観等級Aとは別保存、three_star_status=PENDING、初回履歴old=NULL/new=INSPECTED）
+    reg = client.post(
+        f"/api/android/inspections/{insp_id}/register-inventory",
+        json={
+            "carrier": "docomo",
+            "carrier_result": "○",
+            "buy_amount_yen": 38000,
+            "sell_amount_yen": 54800,
+            "sale_grade": "B",
+        },
+    )
+    assert reg.status_code == 200
+    inv = reg.json()["inventory"]
+    events = reg.json()["inventory_events"]
+    assert inv["inventory_code"] == "000001"
+    assert inv["sale_grade"] == "B"
+    assert inv["three_star_status"] == "PENDING"
+    assert inv["status"] == "INSPECTED"
+    assert len(events) == 1
+    assert events[0]["old_status"] is None
+    assert events[0]["new_status"] == "INSPECTED"
+
+    # R07: 在庫採用後の検査結果は変更できない（409保護）
+    post_edit = client.post(
+        f"/api/android/inspections/{insp_id}/manual-results",
+        json={"items": [{"item_code": "POWER_BUTTON", "result": "FAIL"}]},
+    )
+    assert post_edit.status_code == 409
+    assert post_edit.json()["detail"]["code"] == "R07_LOCKED_BY_INVENTORY"

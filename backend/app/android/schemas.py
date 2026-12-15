@@ -126,3 +126,12 @@ class FelicaWipeRequest(BaseModel):
     result: str = "SUCCESS"
     note: str | None = None
     staff_id: int = 1
+
+
+class InventoryRegisterRequest(BaseModel):
+    carrier: str = Field(default="SIMフリー", min_length=1, max_length=50)
+    carrier_result: str = Field(min_length=1, max_length=10)
+    buy_amount_yen: int = Field(ge=0)
+    sell_amount_yen: int = Field(ge=0)
+    sale_grade: str = Field(min_length=1, max_length=1)
+    staff_id: int = 1
