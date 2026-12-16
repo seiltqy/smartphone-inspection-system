@@ -6,6 +6,14 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+class InventorySearch(BaseModel):
+    keyword: str = Field(default="", max_length=64)
+    model: str = Field(default="", max_length=100)
+    status: str = Field(default="", max_length=16)
+    grade: str = Field(default="", max_length=1)
+    restriction: str = Field(default="", max_length=40)
+
+
 class DemoDeviceRequest(BaseModel):
     model_name: str = Field(default="Google Pixel 8", max_length=100)
     capacity_gb: int = Field(default=128)

@@ -26,7 +26,7 @@ XAMPP Control Panelから「MySQL」（実体はMariaDB 10.4）を起動して�
 Copy-Item ..\.env.example ..\.env
 Set-Location ..
 C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE IF NOT EXISTS smartphone_inspection CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-Get-Content -Raw db\mysql\schema.sql | C:\xampp\mysql\bin\mysql.exe -u root smartphone_inspection
+C:\xampp\mysql\bin\mysql.exe -u root --abort-source-on-error --default-character-set=utf8mb4 smartphone_inspection -e "source db/mysql/schema.sql"
 $env:DATABASE_URL = 'mysql+pymysql://root@127.0.0.1:3306/smartphone_inspection?charset=utf8mb4'
 Set-Location backend
 uvicorn app.main:app --reload

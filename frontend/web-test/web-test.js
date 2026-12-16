@@ -880,7 +880,7 @@ async function submitResults() {
   ];
 
   try {
-    const res = await fetch(`/api/android/web-sessions/${encodeURIComponent(token)}/submit`, {
+    const res = await fetch(`../api/android/web-sessions/${encodeURIComponent(token)}/submit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -956,7 +956,7 @@ async function init() {
     return;
   }
   try {
-    const res = await fetch(`/api/android/web-sessions/${encodeURIComponent(token)}`);
+    const res = await fetch(`../api/android/web-sessions/${encodeURIComponent(token)}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data?.detail?.message || "セッション取得エラー");
     webState.session = data.session;

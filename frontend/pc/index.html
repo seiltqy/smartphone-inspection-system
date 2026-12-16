@@ -3,11 +3,30 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>中古スマホ検品システム（Android / iPhone 内部検査）</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <title>管理者ログイン | 中古スマホ検品システム</title>
+  <link rel="stylesheet" href="./styles.css?v=pc01-2" />
 </head>
 <body>
-  <div class="layout">
+  <!-- PC-01: 初期表示ではログイン画面だけを表示する -->
+  <main id="screen-PC-01" aria-labelledby="login-title">
+    <form id="admin-login">
+      <div class="login-brand">
+        <svg width="30" height="32" viewBox="0 0 30 32" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <rect x="5" y="2" width="20" height="28" rx="4" />
+          <path d="M12 6h6M13 26h4M10 16l3.5 3.5L21 12" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        中古スマホ検品システム
+      </div>
+      <h1 id="login-title">管理者ログイン</h1>
+      <label>メールアドレス<input type="email" name="email" required maxlength="254" autocomplete="username" /></label>
+      <label>パスワード<input type="password" name="password" required maxlength="256" autocomplete="current-password" /></label>
+      <p class="user-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary">ログイン</button>
+      <button type="button" class="btn" id="demo-skip">デモ版スキップ</button>
+      <button type="button" class="hidden" id="setup-admin">最初の管理者を登録</button>
+    </form>
+  </main>
+  <div class="layout hidden" id="pc-layout">
     <!-- 左サイドバー（画面レイアウト資料共通） -->
     <aside class="sidebar">
       <div class="brand">
@@ -15,22 +34,23 @@
         <small>内部検査（Android / iPhone）</small>
       </div>
       <ul class="nav-list">
-        <li class="nav-item disabled" title="他担当領域（PC-02）">ホーム</li>
-        <li class="nav-item active" id="nav-station">検査（検査台）</li>
-        <li class="nav-item disabled" title="他担当領域（PC-13）">在庫一覧</li>
-        <li class="nav-item disabled" title="他担当領域（PC-15）">作業時間</li>
-        <li class="nav-item disabled" title="他担当領域（PC-16）">ユーザー設定</li>
+        <li><button type="button" class="nav-item nav-button active" id="nav-home" aria-current="page">ホーム</button></li>
+        <li><button type="button" class="nav-item nav-button" id="nav-station">検査</button></li>
+        <li><button type="button" class="nav-item nav-button" id="nav-inventory">在庫一覧</button></li>
+        <li><button type="button" class="nav-item nav-button" id="nav-work-time">作業時間</button></li>
+        <li><button type="button" class="nav-item nav-button" id="nav-users">ユーザー設定</button></li>
       </ul>
       <div class="sidebar-footer">
-        <div class="user-label">文教太郎（検査員）</div>
-        <div class="muted" id="adb-status-label">ADB状態確認中...</div>
+        <div class="muted hidden" id="adb-status-label">ADB状態確認中...</div>
+        <div id="admin-name" class="user-label"></div>
+        <button type="button" class="nav-item nav-button" id="admin-logout" disabled>ログアウト</button>
       </div>
     </aside>
 
     <!-- メインエリア -->
     <main class="main">
       <!-- 工程ステッパー（PC-04〜PC-11共通） -->
-      <header class="stepper-bar" id="stepper-bar">
+      <header class="stepper-bar hidden" id="stepper-bar">
         <button class="step-pill" data-screen="PC-04">受付</button>
         <span class="step-arrow">▶</span>
         <button class="step-pill" data-screen="PC-05">ロック</button>
@@ -50,8 +70,154 @@
       <div class="content">
         <div id="global-alert" class="alert hidden"></div>
 
-        <!-- ==================== PC-03: 検査台（つないだ端末の一覧） ==================== -->
-        <section id="screen-PC-03" class="screen">
+        <!-- PC-02: ホーム -->
+        <section id="screen-PC-02" class="screen" aria-labelledby="home-title">
+          <h1 class="page-title" id="home-title">ホーム</h1>
+          <dl class="home-metrics">
+            <div><dt>本日の検査</dt><dd data-count="today">—</dd></div>
+            <div><dt>検査中</dt><dd data-count="ongoing">—</dd></div>
+            <div><dt>検査済</dt><dd data-count="inspected">—</dd></div>
+            <div><dt>出品中</dt><dd data-count="listed">—</dd></div>
+            <div><dt>販売済</dt><dd data-count="sold">—</dd></div>
+          </dl>
+          <h2 class="home-subtitle">登録した端末</h2>
+          <div class="card home-table"><table aria-label="最近登録した端末">
+            <thead><tr><th>管理番号</th><th>機種</th><th>等級</th><th>ステータス</th><th>登録日時</th></tr></thead>
+            <tbody id="home-devices"><tr><td colspan="5">読み込み中…</td></tr></tbody>
+          </table></div>
+        </section>
+        <!-- PC-13: 在庫一覧 -->
+        <section id="screen-PC-13" class="screen hidden" aria-labelledby="inventory-title">
+          <div class="page-header">
+            <h1 class="page-title" id="inventory-title">在庫一覧</h1>
+            <button type="button" class="btn" id="inventory-csv" disabled>CSVで出す</button>
+          </div>
+          <form id="inventory-search" role="search" aria-label="在庫検索">
+            <input type="text" name="keyword" maxlength="64" aria-label="IMEI・管理番号" placeholder="IMEI・管理番号" autocomplete="off" />
+            <select name="model" aria-label="機種"><option value="">機種</option></select>
+            <select name="status" aria-label="ステータス">
+              <option value="">ステータス</option><option>検査済</option><option>出品中</option><option>販売済</option>
+            </select>
+            <select name="grade" aria-label="等級">
+              <option value="">等級</option><option>A</option><option>B</option><option>C</option>
+            </select>
+            <select name="restriction" aria-label="利用制限">
+              <option value="">利用制限</option><option>○</option><option>△</option><option>×</option><option>不明</option>
+            </select>
+            <button class="btn btn-primary" type="submit">検索</button>
+          </form>
+          <div class="inventory-tools">
+            <span class="muted" id="inventory-count" role="status"></span>
+            <button type="reset" form="inventory-search" class="inventory-link">条件をクリア</button>
+          </div>
+          <div class="card inventory-table">
+            <table aria-label="在庫一覧">
+              <thead><tr>
+                <th>管理番号</th><th>機種</th><th>IMEI</th><th>等級</th><th>利用制限</th><th>ステータス</th><th>登録日</th>
+              </tr></thead>
+              <tbody id="inventory-rows"></tbody>
+            </table>
+            <p id="inventory-message" class="muted" role="status"></p>
+          </div>
+          <nav class="btn-row hidden" id="inventory-pages" aria-label="在庫一覧のページ">
+            <button type="button" class="btn btn-sm" id="inventory-prev">前へ</button>
+            <span id="inventory-page"></span>
+            <button type="button" class="btn btn-sm" id="inventory-next">次へ</button>
+          </nav>
+          <dialog id="inventory-detail" aria-labelledby="inventory-detail-title">
+            <h2 class="home-subtitle" id="inventory-detail-title">在庫の詳細</h2>
+            <dl></dl>
+            <form method="dialog"><button class="btn" autofocus>一覧に戻る</button></form>
+          </dialog>
+        </section>
+
+        <!-- PC-15: 作業時間 -->
+        <section id="screen-PC-15" class="screen hidden" aria-labelledby="work-title">
+          <div class="page-header"><h1 class="page-title" id="work-title">作業時間</h1></div>
+          <form id="work-search" role="search" aria-label="作業時間の検索">
+            <div class="work-period">
+              <span>期間</span>
+              <input type="date" name="start" aria-label="開始日" required />
+              <span aria-hidden="true">～</span>
+              <input type="date" name="end" aria-label="終了日" required />
+            </div>
+            <label>担当者<select name="staff_id"><option value="">すべて</option></select></label>
+            <label>工程<select name="stage"><option value="">すべて</option></select></label>
+            <div class="btn-row">
+              <button class="btn btn-primary" type="submit">検索</button>
+              <button class="btn" type="button" id="work-csv" disabled>CSV出力</button>
+            </div>
+          </form>
+          <p id="work-note" class="muted"></p>
+          <div class="work-heading">
+            <h2 id="work-summary-title">工程ごとの集計</h2>
+            <span class="muted">時間（分：秒）</span>
+          </div>
+          <div class="card work-table">
+            <table aria-labelledby="work-summary-title">
+              <thead><tr><th>工程</th><th>完了件数</th><th>平均時間</th><th>合計時間</th></tr></thead>
+              <tbody id="work-summary"></tbody>
+            </table>
+          </div>
+          <div class="work-heading">
+            <h2 id="work-records-title">作業の記録</h2>
+            <span class="muted" id="work-count" role="status"></span>
+          </div>
+          <div class="card work-table work-log">
+            <table aria-labelledby="work-records-title">
+              <thead><tr><th>開始日時</th><th>管理番号</th><th>担当者</th><th>工程</th><th>時間</th></tr></thead>
+              <tbody id="work-records"></tbody>
+            </table>
+          </div>
+          <div class="work-footer">
+            <button class="btn" type="button" id="work-home">ホームに戻る</button>
+          </div>
+        </section>
+
+        <!-- PC-16: ユーザーと権限 -->
+        <section id="screen-PC-16" class="screen hidden" aria-labelledby="users-title">
+          <div class="page-header">
+            <h1 class="page-title" id="users-title">ユーザーと権限</h1>
+            <button class="btn btn-primary" id="add-user" type="button" disabled>ユーザーを追加</button>
+          </div>
+          <div id="users-message" role="status" class="muted"></div>
+          <div id="user-lists" class="hidden">
+            <div class="card user-table">
+              <table aria-label="ユーザー一覧">
+                <thead><tr><th>名前</th><th>メールアドレス</th><th>権限</th><th>状態</th><th>最後のログイン</th><th>操作</th></tr></thead>
+                <tbody id="user-rows"></tbody>
+              </table>
+            </div>
+            <h2 class="home-subtitle">操作の記録</h2>
+            <div class="card user-table">
+              <table aria-label="操作の記録">
+                <thead><tr><th>日時</th><th>だれが</th><th>何をしたか</th></tr></thead>
+                <tbody id="audit-rows"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+        <!-- PC-19・PC-20: 追加・編集で共通の入力欄 -->
+        <section id="screen-user-form" class="screen hidden" aria-labelledby="user-form-title">
+          <div class="page-header"><h1 class="page-title" id="user-form-title"></h1></div>
+          <form class="card" id="user-form" novalidate>
+            <label>氏名<input type="text" name="display_name" maxlength="100" required autocomplete="off" /></label>
+            <label>メールアドレス<input type="email" name="email" maxlength="254" required autocomplete="off" /></label>
+            <label>初期パスワード<input type="password" name="password" minlength="8" maxlength="256" required autocomplete="new-password" placeholder="8文字以上" /></label>
+            <label>パスワード確認<input type="password" name="confirmation" maxlength="256" required autocomplete="new-password" /></label>
+            <label>権限<select name="role" disabled><option>管理者</option></select></label>
+            <label>状態<select name="is_active"><option value="1">有効</option><option value="0">停止中</option></select></label>
+            <label>最後のログイン<output name="last_login"></output></label>
+            <p class="user-error" role="alert"></p>
+            <div class="btn-row">
+              <button type="button" class="btn" id="cancel-user">キャンセル</button>
+              <button type="submit" class="btn btn-primary" id="save-user">追加する</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- PC-03: 検査台 -->
+        <section id="screen-PC-03" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">検査台（つないだ端末の一覧）</h1>
             <div class="btn-row">
@@ -670,6 +836,9 @@
     </main>
   </div>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=pc01-2"></script>
+  <script src="./inventory.js?v=pc15-1"></script>
+  <script src="./work-time.js?v=pc15-1"></script>
+  <script src="./users.js?v=pc01-2"></script>
 </body>
 </html>

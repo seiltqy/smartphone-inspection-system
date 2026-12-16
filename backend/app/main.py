@@ -1,6 +1,7 @@
 """中古スマートフォン検査・査定システム FastAPI エントリーポイント。"""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,6 +34,15 @@ _shared_db = AndroidInspectionDB()
 app.include_router(create_android_router(db=_shared_db))
 app.include_router(create_vision_router(db=_shared_db))
 
+# デモの検査データはサーバープロセス単位で分離し、XAMPPには書き込まない。
+demo_dir = TemporaryDirectory(prefix="pc-inspection-demo-")
+demo_db = AndroidInspectionDB(Path(demo_dir.name) / "demo.sqlite3")
+app.include_router(create_android_router(db=demo_db, demo=True), prefix="/demo")
+app.include_router(
+    create_vision_router(db=demo_db, storage_dir=Path(demo_dir.name) / "photos", demo=True),
+    prefix="/demo",
+)
+
 
 @app.get("/health")
 def health_check():
@@ -42,7 +52,7 @@ def health_check():
 
 @app.get("/")
 def root_redirect():
-    """トップアクセス時はPC検査画面（PC-03 検査台）へリダイレクト。"""
+    """トップアクセス時はPCホーム（PC-02）へリダイレクト。"""
     return RedirectResponse(url="/pc/index.html")
 
 
@@ -51,3 +61,4 @@ if FRONTEND_PC_DIR.is_dir():
 
 if FRONTEND_WEB_TEST_DIR.is_dir():
     app.mount("/web-test", StaticFiles(directory=str(FRONTEND_WEB_TEST_DIR), html=True), name="web_test_ui")
+    app.mount("/demo/web-test", StaticFiles(directory=str(FRONTEND_WEB_TEST_DIR), html=True), name="demo_web_test_ui")

@@ -27,12 +27,12 @@
 
 ## XAMPPデータベース
 
-DB設計書の18テーブル・160論理項目に準拠した XAMPP MariaDB 10.4 用DDLを `db/mysql/schema.sql` に配置しています。
+11テーブル・126論理項目・10外部キーの XAMPP MariaDB 10.4 用DDLを `db/mysql/schema.sql` に配置しています。初回は空のデータベースに取り込みます。
 
 ```powershell
 Copy-Item .env.example .env
 C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE IF NOT EXISTS smartphone_inspection CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-Get-Content -Raw db\mysql\schema.sql | C:\xampp\mysql\bin\mysql.exe -u root smartphone_inspection
+C:\xampp\mysql\bin\mysql.exe -u root --abort-source-on-error --default-character-set=utf8mb4 smartphone_inspection -e "source db/mysql/schema.sql"
 python scripts/validate_mysql_schema.py
 ```
 

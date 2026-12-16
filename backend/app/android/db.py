@@ -1,9 +1,4 @@
-"""DB設計書（E001〜E020・制約R01〜R14）に準拠したSQLite/MariaDBデータベース層。
-
-後藤さん担当の `db/` や `backend/app/models/` と衝突しないよう、Androidモジュール内で完結させつつ
-テーブル名・カラム名・複合FK・CHECK制約・業務ルール（R01〜R14）を設計書通り厳密に実装している。
-`DATABASE_URL` がXAMPP MariaDBを指す場合はMariaDB 10.4用DDLを使用し、未設定時は開発用SQLiteを使用する。
-"""
+"""Android検査の永続化。XAMPPは11テーブル版、開発用SQLiteは従来形式を使う。"""
 
 from __future__ import annotations
 
@@ -14,7 +9,7 @@ import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import parse_qs, unquote, urlparse
@@ -32,6 +27,8 @@ from .constants import (
     SOURCE_WEB,
     STAGE_FUNCTION_TEST,
     STAGE_INTERNAL,
+    STAGE_LABELS,
+    STAGE_APPEARANCE,
     STAGE_LOCK_CHECK,
     STAGE_NFC_FELICA,
     STAGE_RECEPTION,
@@ -41,9 +38,15 @@ from .constants import (
 )
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "android_inspection_dev.sqlite3"
-MARIADB_SCHEMA_PATH = Path(__file__).resolve().parents[3] / "db" / "mysql" / "schema.sql"
+
 LOCAL_ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
 MYSQL_COMPATIBLE_SCHEMES = {"mysql", "mysql+pymysql", "mariadb", "mariadb+pymysql"}
+INVENTORY_STATUSES = {"INSPECTED": "検査済", "LISTED": "出品中", "出品済": "出品中", "SOLD": "販売済"}
+WORK_STAGES = {**STAGE_LABELS, STAGE_APPEARANCE: "外観検査", "FELICA_WIPE": "FeliCa消去"}
+RESTRICTION_LABELS = {
+    "○": "○", "〇": "○", "◯": "○", "△": "△", "×": "×", "✕": "×",
+    "OK": "○", "NG": "×", "UNKNOWN": "不明", "-": "不明", "不明": "不明",
+}
 
 
 def utc_now_iso() -> str:
@@ -516,6 +519,35 @@ class AndroidInspectionDB:
         else:
             self.db_path = Path(db_path) if db_path else Path(env_path or DEFAULT_DB_PATH)
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # Keep response field names stable for the PC and Android clients.
+        if self.database_url:
+            self.inspections_read = """(SELECT i.*, i.case_id AS device_id, c.received_by AS inspector_id
+                                        FROM inspections i JOIN device_cases c ON c.id=i.case_id)"""
+            self.devices_read = """(SELECT c.*, IF(application_no IS NULL,NULL,id) AS application_id
+                                    FROM device_cases c WHERE case_status='RECEIVED')"""
+            self.applications_read = """(SELECT c.*, id AS appraisal_id FROM device_cases c
+                                         WHERE application_no IS NOT NULL)"""
+            self.appraisals_read = """(SELECT id, appraisal_model_name AS model_name, appraisal_color AS color,
+                                       appraisal_capacity_gb AS capacity_gb, appraisal_grade AS grade,
+                                       appraisal_amount_yen AS amount_yen FROM device_cases)"""
+            self.station_read = "(SELECT sc.*, case_id AS device_id FROM station_connections sc)"
+            self.results_read = "(SELECT r.* FROM inspection_results r WHERE record_kind='ITEM')"
+            self.jobs_read = """(SELECT e.*, case_id AS device_id, reset_status AS status,
+                                 IF(performed_at IS NULL,NULL,id) AS wipe_event_id
+                                 FROM work_events e WHERE event_type='RESET')"""
+            self.wipes_read = """(SELECT e.*, case_id AS device_id, wipe_target AS target, wipe_result AS result
+                                  FROM work_events e WHERE performed_at IS NOT NULL AND wipe_result IS NOT NULL)"""
+            self.stages_read = "(SELECT e.*, case_id AS device_id FROM work_events e WHERE event_type='STAGE')"
+        else:
+            self.inspections_read = "inspections"
+            self.devices_read = "received_devices"
+            self.applications_read = "applications"
+            self.appraisals_read = "pre_appraisals"
+            self.station_read = "station_connections"
+            self.results_read = "inspection_results"
+            self.jobs_read = "reset_jobs"
+            self.wipes_read = "wipe_events"
+            self.stages_read = "stage_runs"
         self.init_db()
 
     @contextmanager
@@ -538,10 +570,12 @@ class AndroidInspectionDB:
     def init_db(self) -> None:
         with self.connect() as conn:
             if self.database_url:
-                conn.executescript(MARIADB_SCHEMA_PATH.read_text(encoding="utf-8"))
+                # 旧DBに異なる世代の表を混在させない。
+                conn.execute("SELECT case_id FROM inspections LIMIT 0")
+                conn.execute("SELECT case_status FROM device_cases LIMIT 0")
             else:
                 conn.executescript(SCHEMA_SQL)
-            self._seed_defaults(conn)
+                self._seed_defaults(conn)
 
     def _seed_defaults(self, conn: Any) -> None:
         """開発・画面確認用の初期データ（画面レイアウト資料の文教太郎・サンプル申込）を初回のみ作成。"""
@@ -581,6 +615,17 @@ class AndroidInspectionDB:
             (now, now, now),
         )
 
+    def _record_item(self, conn, inspection_id, code, source, result, value, note, recorded_by, now):
+        fields = (inspection_id, code, source, result, value, note)
+        if self.database_url:
+            conn.execute("""INSERT INTO inspection_results
+                (inspection_id,item_code,source,result,value_text,note,record_kind,recorded_at)
+                VALUES (?,?,?,?,?,?,'ITEM',?)""", (*fields,now))
+        else:
+            conn.execute("""INSERT INTO inspection_results
+                (inspection_id,item_code,source,result,value_text,note,recorded_by,recorded_at)
+                VALUES (?,?,?,?,?,?,?,?)""", (*fields,recorded_by,now))
+
     def _log_audit(
         self,
         conn: Any,
@@ -611,28 +656,36 @@ class AndroidInspectionDB:
     ) -> None:
         now = utc_now_iso()
         # 未完了の直前工程を終了させる
-        conn.execute(
-            """
-            UPDATE stage_runs
-            SET finished_at = ?
-            WHERE device_id = ? AND finished_at IS NULL
-            """,
-            (now, device_id),
-        )
-        conn.execute(
-            """
-            INSERT INTO stage_runs (inspection_id, device_id, staff_id, stage_code, started_at, finished_at)
-            VALUES (?, ?, ?, ?, ?, NULL)
-            """,
-            (inspection_id, device_id, staff_id, stage_code, now),
+        if self.database_url:
+            conn.execute("UPDATE work_events SET finished_at=? WHERE case_id=? AND event_type='STAGE' AND finished_at IS NULL", (now, device_id))
+            conn.execute("""INSERT INTO work_events (event_type,inspection_id,case_id,stage_code,started_at,finished_at)
+                            VALUES ('STAGE',?,?,?,?,NULL)""", (inspection_id,device_id,stage_code,now))
+        else:
+            conn.execute(
+                """
+                UPDATE stage_runs
+                SET finished_at = ?
+                WHERE device_id = ? AND finished_at IS NULL
+                """,
+                (now, device_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO stage_runs (inspection_id, device_id, staff_id, stage_code, started_at, finished_at)
+                VALUES (?, ?, ?, ?, ?, NULL)
+                """,
+                (inspection_id, device_id, staff_id, stage_code, now),
         )
 
     def _assert_inspection_editable(self, conn: Any, inspection_id: int) -> Any:
         """R07: 在庫で採用済みの検査結果は変更禁止。"""
-        insp = conn.execute("SELECT * FROM inspections WHERE id = ?", (inspection_id,)).fetchone()
+        insp = conn.execute(f"SELECT * FROM {self.inspections_read} AS inspections WHERE id = ?", (inspection_id,)).fetchone()
         if not insp:
             raise DomainRuleError("NOT_FOUND", f"検査ID {inspection_id} が見つかりません。", 404)
-        inv = conn.execute("SELECT id FROM inventory WHERE inspection_id = ?", (inspection_id,)).fetchone()
+        adopted_sql = ("SELECT v.id FROM inventory v JOIN inspection_results r ON r.id=v.restriction_check_id "
+                       "WHERE r.record_kind='RESTRICTION' AND r.inspection_id=?") if self.database_url else (
+                           "SELECT id FROM inventory WHERE inspection_id=?")
+        inv = conn.execute(adopted_sql, (inspection_id,)).fetchone()
         if inv:
             raise DomainRuleError(
                 "R07_LOCKED_BY_INVENTORY",
@@ -651,8 +704,8 @@ class AndroidInspectionDB:
         now = utc_now_iso()
         with self.connect() as conn:
             active_rows = conn.execute(
-                """
-                SELECT * FROM station_connections
+                f"""
+                SELECT * FROM {self.station_read} AS station_connections
                 WHERE station_code = ? AND disconnected_at IS NULL
                 ORDER BY slot_no ASC
                 """,
@@ -694,10 +747,10 @@ class AndroidInspectionDB:
                         slot += 1
                     used_slots.add(slot)
                     conn.execute(
-                        """
+                        f"""
                         INSERT INTO station_connections
                             (station_code, slot_no, model_name, capacity_gb, imei, serial_number,
-                             device_id, inspection_id, state, current_stage, connected_at, disconnected_at)
+                             {'case_id' if self.database_url else 'device_id'}, inspection_id, state, current_stage, connected_at, disconnected_at)
                         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 'NEW', NULL, ?, NULL)
                         """,
                         (
@@ -712,10 +765,10 @@ class AndroidInspectionDB:
                     )
 
             rows = conn.execute(
-                """
+                f"""
                 SELECT sc.*, i.os_version, i.lock_route
-                FROM station_connections sc
-                LEFT JOIN inspections i ON i.id = sc.inspection_id
+                FROM {self.station_read} sc
+                LEFT JOIN {self.inspections_read} i ON i.id = sc.inspection_id
                 WHERE sc.station_code = ? AND sc.disconnected_at IS NULL
                 ORDER BY sc.slot_no ASC
                 """,
@@ -723,13 +776,150 @@ class AndroidInspectionDB:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def work_time(self, start: date, end: date, staff_id: int | None = None, stage: str = "") -> dict[str, Any]:
+        """PC-15。開始日の日本時間で抽出し、終了済みの工程だけを集計する。"""
+        jst = timezone(timedelta(hours=9))
+        bounds = [datetime(day.year, day.month, day.day, tzinfo=jst).astimezone(timezone.utc)
+                  for day in (start, end + timedelta(days=1))]
+        params = [bound.strftime("%Y-%m-%dT%H:%M:%S.%fZ") for bound in bounds]
+        # 11テーブル版には工程別の担当者列がないため、案件の受付担当者を参照する。
+        if self.database_url:
+            source = "work_events w JOIN device_cases c ON c.id=w.case_id"
+            staff = "c.received_by"
+            key = "case_id"
+            where = ["w.event_type='STAGE'"]
+        else:
+            source, staff, key = "stage_runs w", "w.staff_id", "device_id"
+            where = []
+        where.extend(["w.started_at >= ?", "w.started_at < ?"])
+        if staff_id is not None:
+            where.append(f"{staff} = ?")
+            params.append(staff_id)
+        if stage:
+            where.append("w.stage_code = ?")
+            params.append(stage)
+        with self.connect() as conn:
+            people = conn.execute("SELECT id, display_name FROM accounts ORDER BY display_name, id").fetchall()
+            rows = conn.execute(f"""
+                SELECT w.stage_code, w.started_at, w.finished_at, a.display_name, v.inventory_code
+                FROM {source}
+                LEFT JOIN accounts a ON a.id={staff}
+                LEFT JOIN inventory v ON v.{key}=w.{key}
+                WHERE {' AND '.join(where)}
+                ORDER BY w.started_at DESC, w.id DESC
+            """, params).fetchall()
+
+        stages = WORK_STAGES.copy()
+        records = []
+        totals = {}
+        for row in rows:
+            code = row["stage_code"]
+            label = stages.setdefault(code, code)
+            seconds = None
+            if row["finished_at"] is not None:
+                elapsed = datetime.fromisoformat(row["finished_at"]) - datetime.fromisoformat(row["started_at"])
+                seconds = elapsed.total_seconds()
+                group = totals.setdefault(code, {"stage": label, "count": 0, "total": 0})
+                group["count"] += 1
+                group["total"] += seconds
+            records.append({"started_at": row["started_at"], "inventory_code": row["inventory_code"],
+                            "staff": row["display_name"], "stage": label, "seconds": seconds})
+        summary = [totals[code] for code in stages if code in totals]
+        for group in summary:
+            group["average"] = group["total"] / group["count"]
+        return {"staff": [dict(person) for person in people], "stages": stages,
+                "staff_source": "reception" if self.database_url else "stage",
+                "summary": summary, "records": records}
+
+    def _inventory_join(self) -> str:
+        """在庫で採用した照会と同じ案件の検査だけを表示する。"""
+        if self.database_url:
+            return """
+                LEFT JOIN inspection_results r ON r.id=v.restriction_check_id AND r.record_kind='RESTRICTION'
+                LEFT JOIN inspections i ON i.id=r.inspection_id AND i.case_id=v.case_id"""
+        return """
+            LEFT JOIN restriction_checks r ON r.id=v.restriction_check_id AND r.inspection_id=v.inspection_id
+            LEFT JOIN inspections i ON i.id=v.inspection_id AND i.device_id=v.device_id"""
+
+    def search_inventory(self, keyword: str, model: str, status: str, grade: str, restriction: str) -> dict[str, Any]:
+        """PC-13。検索には元のIMEIを使い、応答では先頭2桁と末尾1桁だけを表示する。"""
+        join = self._inventory_join()
+        conditions = []
+        params = []
+        if keyword.strip():
+            conditions.append("(INSTR(LOWER(v.inventory_code), LOWER(?)) > 0 OR INSTR(i.imei, ?) > 0)")
+            params.extend([keyword.strip(), keyword.strip()])
+        if model:
+            conditions.append("i.model_name = ?")
+            params.append(model)
+        if grade:
+            conditions.append("v.sale_grade = ?")
+            params.append(grade)
+        where = "WHERE " + " AND ".join(conditions) if conditions else ""
+        with self.connect() as conn:
+            models = conn.execute(f"""
+                SELECT DISTINCT i.model_name FROM inventory v {join}
+                WHERE i.model_name IS NOT NULL AND i.model_name <> '' ORDER BY i.model_name
+            """).fetchall()
+            rows = conn.execute(f"""
+                SELECT v.inventory_code, i.model_name, i.imei, i.capacity_gb, v.sale_grade,
+                       v.status, v.registered_at, v.buy_amount_yen,
+                       CASE WHEN i.id IS NOT NULL THEN r.result END AS restriction_result,
+                       CASE WHEN i.id IS NOT NULL THEN r.carrier_result END AS carrier_result
+                FROM inventory v {join} {where}
+                ORDER BY v.registered_at DESC, v.id DESC
+            """, params).fetchall()
+        items = []
+        for raw in rows:
+            row = dict(raw)
+            row["status"] = INVENTORY_STATUSES.get(row["status"], row["status"])
+            result = row.pop("restriction_result")
+            original = row.pop("carrier_result")
+            row["restriction"] = RESTRICTION_LABELS.get(original) or RESTRICTION_LABELS.get(result, "不明")
+            if status and row["status"] != status:
+                continue
+            if restriction and row["restriction"] != restriction:
+                continue
+            imei = row["imei"] or ""
+            row["imei"] = imei[:2] + "×" * (len(imei) - 3) + imei[-1:] if len(imei) > 3 else None
+            items.append(row)
+        return {"items": items, "models": [r["model_name"] for r in models]}
+
+    def home_summary(self) -> dict[str, Any]:
+        """PC-02。検査台数は案件単位、本日は日本時間で集計する。"""
+        jst = timezone(timedelta(hours=9))
+        midnight = datetime.now(jst).replace(hour=0, minute=0, second=0, microsecond=0)
+        bounds = tuple(day.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                       for day in (midnight, midnight + timedelta(days=1)))
+        key = "case_id" if self.database_url else "device_id"
+        inspection_join = self._inventory_join()
+        with self.connect() as conn:
+            counts = dict(conn.execute(f"""
+                SELECT COUNT(DISTINCT CASE WHEN started_at >= ? AND started_at < ? THEN {key} END) AS today,
+                       COUNT(DISTINCT CASE WHEN completed_at IS NULL THEN {key} END) AS ongoing
+                FROM inspections""", bounds).fetchone())
+            totals = {"検査済": 0, "出品中": 0, "販売済": 0}
+            for row in conn.execute("SELECT status, COUNT(*) AS n FROM inventory GROUP BY status").fetchall():
+                label = INVENTORY_STATUSES.get(row["status"], row["status"])
+                if label in totals:
+                    totals[label] += row["n"]
+            rows = conn.execute(f"""
+                SELECT v.inventory_code, i.model_name, v.sale_grade, v.status, v.registered_at
+                FROM inventory v {inspection_join}
+                ORDER BY v.registered_at DESC, v.id DESC LIMIT 5""").fetchall()
+        recent = [dict(row) for row in rows]
+        for row in recent:
+            row["status"] = INVENTORY_STATUSES.get(row["status"], row["status"])
+        return {"counts": {**counts, "inspected": totals["検査済"], "listed": totals["出品中"],
+                           "sold": totals["販売済"]}, "recent": recent}
+
     def list_station_connections(self, station_code: str = "STATION-01") -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT sc.*, i.os_version, i.lock_route
-                FROM station_connections sc
-                LEFT JOIN inspections i ON i.id = sc.inspection_id
+                FROM {self.station_read} sc
+                LEFT JOIN {self.inspections_read} i ON i.id = sc.inspection_id
                 WHERE sc.station_code = ? AND sc.disconnected_at IS NULL
                 ORDER BY sc.slot_no ASC
                 """,
@@ -739,7 +929,7 @@ class AndroidInspectionDB:
 
     def get_station_connection(self, connection_id: int) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM station_connections WHERE id = ?", (connection_id,)).fetchone()
+            row = conn.execute(f"SELECT * FROM {self.station_read} AS station_connections WHERE id = ?", (connection_id,)).fetchone()
             return dict(row) if row else None
 
     def disconnect_station_connection(self, connection_id: int) -> None:
@@ -756,7 +946,7 @@ class AndroidInspectionDB:
         imei: str | None = None,
     ) -> list[dict[str, Any]]:
         with self.connect() as conn:
-            query = """
+            query = f"""
                 SELECT
                     a.id,
                     a.application_no,
@@ -771,9 +961,9 @@ class AndroidInspectionDB:
                     p.grade,
                     p.amount_yen,
                     CASE WHEN rd.id IS NOT NULL THEN 1 ELSE 0 END AS already_received
-                FROM applications a
-                JOIN pre_appraisals p ON p.id = a.appraisal_id
-                LEFT JOIN received_devices rd ON rd.application_id = a.id
+                FROM {self.applications_read} a
+                JOIN {self.appraisals_read} p ON p.id = a.appraisal_id
+                LEFT JOIN {self.devices_read} rd ON rd.application_id = a.id
                 WHERE 1 = 1
             """
             params: list[Any] = []
@@ -797,7 +987,7 @@ class AndroidInspectionDB:
         """PC-04: 受付登録（E004 received_devices + E005 inspections + E012 stage_runs + E015更新）。"""
         now = utc_now_iso()
         with self.connect() as conn:
-            sc = conn.execute("SELECT * FROM station_connections WHERE id = ?", (connection_id,)).fetchone()
+            sc = conn.execute(f"SELECT * FROM {self.station_read} AS station_connections WHERE id = ?", (connection_id,)).fetchone()
             if not sc:
                 raise DomainRuleError("NOT_FOUND", "指定された検査台接続が見つかりません。", 404)
             if sc["inspection_id"] is not None:
@@ -805,7 +995,7 @@ class AndroidInspectionDB:
 
             if application_id is not None:
                 used = conn.execute(
-                    "SELECT id FROM received_devices WHERE application_id = ?", (application_id,)
+                    f"SELECT id FROM {self.devices_read} AS received_devices WHERE application_id = ?", (application_id,)
                 ).fetchone()
                 if used:
                     raise DomainRuleError(
@@ -821,23 +1011,39 @@ class AndroidInspectionDB:
             serial_number = info.get("serial_number") or sc["serial_number"]
             os_version = info.get("os_version")
 
-            cur_rd = conn.execute(
-                """
-                INSERT INTO received_devices (application_id, received_by, received_at)
-                VALUES (?, ?, ?)
-                """,
-                (application_id, staff_id, now),
-            )
-            device_id = int(cur_rd.lastrowid)
+            if self.database_url:
+                admin = conn.execute("SELECT id FROM accounts WHERE id=? AND role='ADMIN' AND is_active=1 FOR UPDATE", (staff_id,)).fetchone()
+                if not admin:
+                    raise DomainRuleError("INVALID_STAFF", "有効な管理者を指定してください。", 403)
+                if application_id is None:
+                    cur = conn.execute("INSERT INTO device_cases (case_status,received_by,received_at) VALUES ('RECEIVED',?,?)", (staff_id, now))
+                    device_id = int(cur.lastrowid)
+                else:
+                    cur = conn.execute("UPDATE device_cases SET case_status='RECEIVED',received_by=?,received_at=? WHERE id=? AND case_status='APPLIED'", (staff_id, now, application_id))
+                    if cur.rowcount != 1:
+                        raise DomainRuleError("INVALID_APPLICATION", "受付可能な申込がありません。", 409)
+                    device_id = application_id
+                cur_insp = conn.execute("""INSERT INTO inspections
+                    (case_id,model_name,capacity_gb,imei,serial_number,os_version,started_at)
+                    VALUES (?,?,?,?,?,?,?)""", (device_id,model_name,capacity_gb,imei,serial_number,os_version,now))
+            else:
+                cur_rd = conn.execute(
+                    """
+                    INSERT INTO received_devices (application_id, received_by, received_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (application_id, staff_id, now),
+                )
+                device_id = int(cur_rd.lastrowid)
 
-            cur_insp = conn.execute(
-                """
-                INSERT INTO inspections
-                    (device_id, inspector_id, model_name, capacity_gb, imei, serial_number, os_version, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (device_id, staff_id, model_name, capacity_gb, imei, serial_number, os_version, now),
-            )
+                cur_insp = conn.execute(
+                    """
+                    INSERT INTO inspections
+                        (device_id, inspector_id, model_name, capacity_gb, imei, serial_number, os_version, started_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (device_id, staff_id, model_name, capacity_gb, imei, serial_number, os_version, now),
+                )
             inspection_id = int(cur_insp.lastrowid)
 
             # OSごとの対象外項目を初期記録（Android: サイレントスイッチ/3Dタッチ、iPhone: FeliCaはNFCで代用）
@@ -848,46 +1054,19 @@ class AndroidInspectionDB:
                 or (model_name and "iphone" in str(model_name).lower())
             )
             if is_ios:
-                conn.execute(
-                    """
-                    INSERT INTO inspection_results
-                        (inspection_id, item_code, source, result, value_text, note, recorded_by, recorded_at)
-                    VALUES (?, 'FELICA', ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        inspection_id,
-                        SOURCE_AUTO,
-                        RESULT_NA,
-                        "iPhoneはNFCタグ読み取りで代用",
-                        "iPhone仕様（Wallet未登録時はFeliCaリーダー非応答）",
-                        staff_id,
-                        now,
-                    ),
+                self._record_item(
+                    conn, inspection_id, "FELICA", SOURCE_AUTO, RESULT_NA,
+                    "iPhoneはNFCタグ読み取りで代用", "iPhone仕様（Wallet未登録時はFeliCaリーダー非応答）",
+                    staff_id, now,
                 )
             else:
                 for na_code in ("SILENT_SWITCH", "FORCE_TOUCH"):
-                    conn.execute(
-                        """
-                        INSERT INTO inspection_results
-                            (inspection_id, item_code, source, result, value_text, note, recorded_by, recorded_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            inspection_id,
-                            na_code,
-                            SOURCE_AUTO,
-                            RESULT_NA,
-                            "Android非搭載",
-                            "Android対象外項目",
-                            staff_id,
-                            now,
-                        ),
-                    )
+                    self._record_item(conn, inspection_id, na_code, SOURCE_AUTO, RESULT_NA, "Android非搭載", "Android対象外項目", staff_id, now)
 
             conn.execute(
-                """
+                f"""
                 UPDATE station_connections
-                SET device_id = ?, inspection_id = ?, model_name = ?, capacity_gb = ?,
+                SET {'case_id' if self.database_url else 'device_id'} = ?, inspection_id = ?, model_name = ?, capacity_gb = ?,
                     imei = ?, serial_number = ?, state = 'IN_PROGRESS', current_stage = ?
                 WHERE id = ?
                 """,
@@ -911,16 +1090,33 @@ class AndroidInspectionDB:
     def link_application_to_device(self, device_id: int, application_id: int, staff_id: int = 1) -> dict[str, Any]:
         """R11: 申込なしで受け付けた端末に後から申込をひも付ける。"""
         with self.connect() as conn:
-            rd = conn.execute("SELECT * FROM received_devices WHERE id = ?", (device_id,)).fetchone()
+            rd = conn.execute(f"SELECT * FROM {self.devices_read} AS received_devices WHERE id = ?", (device_id,)).fetchone()
             if not rd:
                 raise DomainRuleError("NOT_FOUND", "受付端末が見つかりません。", 404)
             dup = conn.execute(
-                "SELECT id FROM received_devices WHERE application_id = ? AND id != ?",
+                f"SELECT id FROM {self.devices_read} AS received_devices WHERE application_id = ? AND id != ?",
                 (application_id, device_id),
             ).fetchone()
             if dup:
                 raise DomainRuleError("R11_DUPLICATE_APPLICATION", "その申込はすでに別の端末にひも付いています。", 409)
-            conn.execute("UPDATE received_devices SET application_id = ? WHERE id = ?", (application_id, device_id))
+            if self.database_url:
+                if rd["application_id"] is not None:
+                    raise DomainRuleError("R11_DUPLICATE_APPLICATION", "案件には申込が登録済みです。", 409)
+                source = conn.execute("SELECT * FROM device_cases WHERE id=? AND case_status='APPLIED' FOR UPDATE", (application_id,)).fetchone()
+                if not source:
+                    raise DomainRuleError("INVALID_APPLICATION", "未受付の申込を指定してください。", 409)
+                fields = ("application_no","applicant_name","applicant_email","submitted_at","declared_imei",
+                          "appraisal_model_name","appraisal_capacity_gb","appraisal_color","appraisal_grade",
+                          "appraisal_amount_yen","appraisal_assessed_at")
+                conn.execute("UPDATE photos SET case_id=? WHERE case_id=? AND purpose='APPRAISAL'", (device_id,application_id))
+                conn.execute("DELETE FROM device_cases WHERE id=? AND case_status='APPLIED'", (application_id,))
+                assignments = ", ".join(name+"=?" for name in fields)
+                changed = conn.execute(f"UPDATE device_cases SET {assignments} WHERE id=? AND application_no IS NULL AND received_by=?",
+                                       tuple(source[name] for name in fields)+(device_id,staff_id))
+                if changed.rowcount != 1:
+                    raise DomainRuleError("CASE_CONFLICT", "受付担当者と申込状態を確認してください。", 409)
+            else:
+                conn.execute("UPDATE received_devices SET application_id = ? WHERE id = ?", (application_id, device_id))
             self._log_audit(
                 conn,
                 staff_id,
@@ -932,7 +1128,7 @@ class AndroidInspectionDB:
                 f"application_id={application_id}",
             )
             insp = conn.execute(
-                "SELECT id FROM inspections WHERE device_id = ? ORDER BY id DESC LIMIT 1", (device_id,)
+                f"SELECT id FROM {self.inspections_read} AS inspections WHERE device_id = ? ORDER BY id DESC LIMIT 1", (device_id,)
             ).fetchone()
             return self._get_inspection_bundle(conn, insp["id"])
 
@@ -983,7 +1179,7 @@ class AndroidInspectionDB:
 
         with self.connect() as conn:
             insp = self._assert_inspection_editable(conn, inspection_id)
-            rd = conn.execute("SELECT * FROM received_devices WHERE id = ?", (insp["device_id"],)).fetchone()
+            rd = conn.execute(f"SELECT * FROM {self.devices_read} AS received_devices WHERE id = ?", (insp["device_id"],)).fetchone()
 
             sent_at: str | None = None
             if status in ("SENT", "RESOLVED"):
@@ -994,7 +1190,7 @@ class AndroidInspectionDB:
                         400,
                     )
                 app_row = conn.execute(
-                    "SELECT applicant_name, applicant_email FROM applications WHERE id = ?",
+                    f"SELECT applicant_name, applicant_email FROM {self.applications_read} AS applications WHERE id = ?",
                     (rd["application_id"],),
                 ).fetchone()
                 if not app_row or not app_row["applicant_name"] or not app_row["applicant_email"]:
@@ -1012,14 +1208,18 @@ class AndroidInspectionDB:
                 sent_at = utc_now_iso()
 
             now = utc_now_iso()
-            cur = conn.execute(
-                """
-                INSERT INTO unlock_requests
-                    (inspection_id, request_text, note, status, channel, sent_at, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (inspection_id, request_text, note, status, channel, sent_at, staff_id, now),
-            )
+            if self.database_url:
+                cur = conn.execute("""INSERT INTO unlock_requests (inspection_id,request_text,note,status,channel,sent_at,created_at)
+                                      VALUES (?,?,?,?,?,?,?)""", (inspection_id,request_text,note,status,channel,sent_at,now))
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO unlock_requests
+                        (inspection_id, request_text, note, status, channel, sent_at, created_by, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (inspection_id, request_text, note, status, channel, sent_at, staff_id, now),
+                )
             req_id = int(cur.lastrowid)
 
             conn.execute(
@@ -1055,7 +1255,7 @@ class AndroidInspectionDB:
             device_id = insp["device_id"]
 
             active = conn.execute(
-                "SELECT id FROM reset_jobs WHERE device_id = ? AND status IN ('QUEUED', 'RUNNING')",
+                f"SELECT id FROM {self.jobs_read} AS reset_jobs WHERE device_id = ? AND status IN ('QUEUED', 'RUNNING')",
                 (device_id,),
             ).fetchone()
             if active:
@@ -1066,20 +1266,24 @@ class AndroidInspectionDB:
                 )
 
             max_row = conn.execute(
-                "SELECT COALESCE(MAX(attempt_no), 0) AS max_no FROM reset_jobs WHERE device_id = ?",
+                f"SELECT COALESCE(MAX(attempt_no), 0) AS max_no FROM {self.jobs_read} AS reset_jobs WHERE device_id = ?",
                 (device_id,),
             ).fetchone()
             attempt_no = int(max_row["max_no"]) + 1
             now = utc_now_iso()
 
-            cur = conn.execute(
-                """
-                INSERT INTO reset_jobs
-                    (device_id, inspection_id, attempt_no, status, requested_by, started_at, finished_at)
-                VALUES (?, ?, ?, 'RUNNING', ?, ?, NULL)
-                """,
-                (device_id, inspection_id, attempt_no, staff_id, now),
-            )
+            if self.database_url:
+                cur = conn.execute("""INSERT INTO work_events (event_type,case_id,inspection_id,attempt_no,reset_status,wipe_target,started_at)
+                                      VALUES ('RESET',?,?,?,'RUNNING','DEVICE',?)""", (device_id,inspection_id,attempt_no,now))
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO reset_jobs
+                        (device_id, inspection_id, attempt_no, status, requested_by, started_at, finished_at)
+                    VALUES (?, ?, ?, 'RUNNING', ?, ?, NULL)
+                    """,
+                    (device_id, inspection_id, attempt_no, staff_id, now),
+                )
             job_id = int(cur.lastrowid)
             conn.execute(
                 """
@@ -1090,7 +1294,7 @@ class AndroidInspectionDB:
                 (STAGE_RESET, inspection_id),
             )
             self._start_or_switch_stage(conn, device_id, inspection_id, staff_id, STAGE_RESET)
-            return dict(conn.execute("SELECT * FROM reset_jobs WHERE id = ?", (job_id,)).fetchone())
+            return dict(conn.execute(f"SELECT * FROM {self.jobs_read} AS reset_jobs WHERE id = ?", (job_id,)).fetchone())
 
     def finish_reset_job(
         self,
@@ -1106,7 +1310,7 @@ class AndroidInspectionDB:
 
         now = utc_now_iso()
         with self.connect() as conn:
-            job = conn.execute("SELECT * FROM reset_jobs WHERE id = ?", (job_id,)).fetchone()
+            job = conn.execute(f"SELECT * FROM {self.jobs_read} AS reset_jobs WHERE id = ?", (job_id,)).fetchone()
             if not job:
                 raise DomainRuleError("NOT_FOUND", f"初期化ジョブ {job_id} が見つかりません。", 404)
 
@@ -1114,35 +1318,44 @@ class AndroidInspectionDB:
             inspection_id = job["inspection_id"]
             wipe_event_id: int | None = None
 
-            if status in ("SUCCEEDED", "FAILED"):
-                wipe_result = "SUCCESS" if status == "SUCCEEDED" else "FAIL"
-                cur_w = conn.execute(
-                    """
-                    INSERT INTO wipe_events (device_id, target, result, performed_by, performed_at, note)
-                    VALUES (?, 'DEVICE', ?, ?, ?, ?)
-                    """,
-                    (device_id, wipe_result, staff_id, now, note),
-                )
-                wipe_event_id = int(cur_w.lastrowid)
-            elif status == "UNKNOWN":
-                # R10: UNKNOWNで成功記録を作らない（UNKNOWN記録のみ、またはNULL）
-                cur_w = conn.execute(
-                    """
-                    INSERT INTO wipe_events (device_id, target, result, performed_by, performed_at, note)
-                    VALUES (?, 'DEVICE', 'UNKNOWN', ?, ?, ?)
-                    """,
-                    (device_id, staff_id, now, note or "初期化結果不明"),
-                )
-                wipe_event_id = int(cur_w.lastrowid)
+            if self.database_url:
+                wipe_result = {"SUCCEEDED":"SUCCESS", "FAILED":"FAIL", "UNKNOWN":"UNKNOWN"}[status]
+                changed = conn.execute("""UPDATE work_events SET reset_status=?,finished_at=?,error_code=?,
+                                          performed_at=?,wipe_result=?,note=? WHERE id=? AND event_type='RESET'
+                                          AND reset_status IN ('QUEUED','RUNNING')""", (status,now,error_code,now,wipe_result,note,job_id))
+                if changed.rowcount != 1:
+                    raise DomainRuleError("RESET_COMPLETE", "初期化結果は確定済みです。", 409)
+                wipe_event_id = job_id
+            else:
+                if status in ("SUCCEEDED", "FAILED"):
+                    wipe_result = "SUCCESS" if status == "SUCCEEDED" else "FAIL"
+                    cur_w = conn.execute(
+                        """
+                        INSERT INTO wipe_events (device_id, target, result, performed_by, performed_at, note)
+                        VALUES (?, 'DEVICE', ?, ?, ?, ?)
+                        """,
+                        (device_id, wipe_result, staff_id, now, note),
+                    )
+                    wipe_event_id = int(cur_w.lastrowid)
+                elif status == "UNKNOWN":
+                    # R10: UNKNOWNで成功記録を作らない（UNKNOWN記録のみ、またはNULL）
+                    cur_w = conn.execute(
+                        """
+                        INSERT INTO wipe_events (device_id, target, result, performed_by, performed_at, note)
+                        VALUES (?, 'DEVICE', 'UNKNOWN', ?, ?, ?)
+                        """,
+                        (device_id, staff_id, now, note or "初期化結果不明"),
+                    )
+                    wipe_event_id = int(cur_w.lastrowid)
 
-            conn.execute(
-                """
-                UPDATE reset_jobs
-                SET status = ?, finished_at = ?, error_code = ?, wipe_event_id = ?
-                WHERE id = ?
-                """,
-                (status, now, error_code, wipe_event_id, job_id),
-            )
+                conn.execute(
+                    """
+                    UPDATE reset_jobs
+                    SET status = ?, finished_at = ?, error_code = ?, wipe_event_id = ?
+                    WHERE id = ?
+                    """,
+                    (status, now, error_code, wipe_event_id, job_id),
+                )
 
             next_stage = STAGE_INTERNAL if status == "SUCCEEDED" else STAGE_RESET
             next_state = "IN_PROGRESS" if status == "SUCCEEDED" else "RESET_FAILED"
@@ -1167,7 +1380,7 @@ class AndroidInspectionDB:
                 "SUCCESS" if status == "SUCCEEDED" else "FAIL",
                 f"wipe_event_id={wipe_event_id}, error_code={error_code}",
             )
-            return dict(conn.execute("SELECT * FROM reset_jobs WHERE id = ?", (job_id,)).fetchone())
+            return dict(conn.execute(f"SELECT * FROM {self.jobs_read} AS reset_jobs WHERE id = ?", (job_id,)).fetchone())
 
     # ------------------------------------------------------------------ PC-07 / PC-08 / PC-09: 検査情報・項目結果 (E005, E006)
     def update_inspection_device_info(
@@ -1251,23 +1464,7 @@ class AndroidInspectionDB:
                 res = str(item["result"]).strip().upper()
                 if res not in VALID_RESULTS:
                     raise DomainRuleError("INVALID_RESULT", f"不正な結果値です: {res}")
-                conn.execute(
-                    """
-                    INSERT INTO inspection_results
-                        (inspection_id, item_code, source, result, value_text, note, recorded_by, recorded_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        inspection_id,
-                        code,
-                        source,
-                        res,
-                        item.get("value_text"),
-                        item.get("note"),
-                        recorded_by,
-                        now,
-                    ),
-                )
+                self._record_item(conn, inspection_id, code, source, res, item.get("value_text"), item.get("note"), recorded_by, now)
             if stage_code:
                 conn.execute(
                     """
@@ -1295,22 +1492,29 @@ class AndroidInspectionDB:
         with self.connect() as conn:
             insp = self._assert_inspection_editable(conn, inspection_id)
             device_id = insp["device_id"]
-            cur = conn.execute(
-                """
-                INSERT INTO wipe_events (device_id, target, result, performed_by, performed_at, note)
-                VALUES (?, 'FELICA', ?, ?, ?, ?)
-                """,
-                (device_id, result, staff_id, now, note),
-            )
-            wipe_id = int(cur.lastrowid)
-            # FeliCa消去時刻を工程別作業時間にも反映（スライド48処理フロー⑤）
-            conn.execute(
-                """
-                INSERT INTO stage_runs (inspection_id, device_id, staff_id, stage_code, started_at, finished_at)
-                VALUES (?, ?, ?, 'FELICA_WIPE', ?, ?)
-                """,
-                (inspection_id, device_id, staff_id, now, now),
-            )
+            if self.database_url:
+                cur = conn.execute("""INSERT INTO work_events (case_id,inspection_id,event_type,wipe_target,wipe_result,performed_at,note)
+                                      VALUES (?,?,'WIPE','FELICA',?,?,?)""", (device_id,inspection_id,result,now,note))
+                wipe_id = int(cur.lastrowid)
+                conn.execute("""INSERT INTO work_events (case_id,inspection_id,event_type,stage_code,started_at,finished_at)
+                                VALUES (?,?,'STAGE','FELICA_WIPE',?,?)""", (device_id,inspection_id,now,now))
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO wipe_events (device_id, target, result, performed_by, performed_at, note)
+                    VALUES (?, 'FELICA', ?, ?, ?, ?)
+                    """,
+                    (device_id, result, staff_id, now, note),
+                )
+                wipe_id = int(cur.lastrowid)
+                # FeliCa消去時刻を工程別作業時間にも反映（スライド48処理フロー⑤）
+                conn.execute(
+                    """
+                    INSERT INTO stage_runs (inspection_id, device_id, staff_id, stage_code, started_at, finished_at)
+                    VALUES (?, ?, ?, 'FELICA_WIPE', ?, ?)
+                    """,
+                    (inspection_id, device_id, staff_id, now, now),
+                )
             self._log_audit(
                 conn,
                 staff_id,
@@ -1370,13 +1574,13 @@ class AndroidInspectionDB:
         token_hash = sha256_hex(token)
         with self.connect() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT ws.*, i.model_name, i.imei, i.serial_number, i.os_version,
                        rd.application_id, a.application_no
                 FROM web_sessions ws
-                JOIN inspections i ON i.id = ws.inspection_id
-                JOIN received_devices rd ON rd.id = i.device_id
-                LEFT JOIN applications a ON a.id = rd.application_id
+                JOIN {self.inspections_read} i ON i.id = ws.inspection_id
+                JOIN {self.devices_read} rd ON rd.id = i.device_id
+                LEFT JOIN {self.applications_read} a ON a.id = rd.application_id
                 WHERE ws.token_hash = ?
                 """,
                 (token_hash,),
@@ -1460,22 +1664,7 @@ class AndroidInspectionDB:
                 res = str(item["result"]).upper()
                 if res not in VALID_RESULTS:
                     raise DomainRuleError("INVALID_RESULT", f"不正な結果値です: {res}")
-                conn.execute(
-                    """
-                    INSERT INTO inspection_results
-                        (inspection_id, item_code, source, result, value_text, note, recorded_by, recorded_at)
-                    VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
-                    """,
-                    (
-                        ws["inspection_id"],
-                        str(item["item_code"]),
-                        SOURCE_WEB,
-                        res,
-                        item.get("value_text"),
-                        item.get("note"),
-                        now,
-                    ),
-                )
+                self._record_item(conn, ws["inspection_id"], str(item["item_code"]), SOURCE_WEB, res, item.get("value_text"), item.get("note"), None, now)
 
             conn.execute(
                 """
@@ -1508,27 +1697,27 @@ class AndroidInspectionDB:
             return self._get_inspection_bundle(conn, inspection_id)
 
     def _get_inspection_bundle(self, conn: Any, inspection_id: int) -> dict[str, Any]:
-        insp = conn.execute("SELECT * FROM inspections WHERE id = ?", (inspection_id,)).fetchone()
+        insp = conn.execute(f"SELECT * FROM {self.inspections_read} AS inspections WHERE id = ?", (inspection_id,)).fetchone()
         if not insp:
             raise DomainRuleError("NOT_FOUND", f"検査ID {inspection_id} が見つかりません。", 404)
 
-        rd = conn.execute("SELECT * FROM received_devices WHERE id = ?", (insp["device_id"],)).fetchone()
+        rd = conn.execute(f"SELECT * FROM {self.devices_read} AS received_devices WHERE id = ?", (insp["device_id"],)).fetchone()
         app_row = None
         if rd and rd["application_id"]:
             app_row = conn.execute(
-                """
+                f"""
                 SELECT a.*, p.model_name AS appraisal_model, p.capacity_gb AS appraisal_capacity_gb,
                        p.grade AS appraisal_grade, p.amount_yen AS appraisal_amount_yen
-                FROM applications a
-                JOIN pre_appraisals p ON p.id = a.appraisal_id
+                FROM {self.applications_read} a
+                JOIN {self.appraisals_read} p ON p.id = a.appraisal_id
                 WHERE a.id = ?
                 """,
                 (rd["application_id"],),
             ).fetchone()
 
         conn_row = conn.execute(
-            """
-            SELECT * FROM station_connections
+            f"""
+            SELECT * FROM {self.station_read} AS station_connections
             WHERE inspection_id = ?
             ORDER BY id DESC LIMIT 1
             """,
@@ -1538,8 +1727,8 @@ class AndroidInspectionDB:
         raw_results = [
             dict(r)
             for r in conn.execute(
-                """
-                SELECT * FROM inspection_results
+                f"""
+                SELECT * FROM {self.results_read} AS inspection_results
                 WHERE inspection_id = ?
                 ORDER BY recorded_at DESC, id DESC
                 """,
@@ -1551,14 +1740,14 @@ class AndroidInspectionDB:
         reset_jobs = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM reset_jobs WHERE inspection_id = ? ORDER BY attempt_no DESC",
+                f"SELECT * FROM {self.jobs_read} AS reset_jobs WHERE inspection_id = ? ORDER BY attempt_no DESC",
                 (inspection_id,),
             ).fetchall()
         ]
         wipe_events = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM wipe_events WHERE device_id = ? ORDER BY id DESC",
+                f"SELECT * FROM {self.wipes_read} AS wipe_events WHERE device_id = ? ORDER BY id DESC",
                 (insp["device_id"],),
             ).fetchall()
         ]
@@ -1584,7 +1773,7 @@ class AndroidInspectionDB:
         stage_runs = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM stage_runs WHERE device_id = ? ORDER BY id DESC",
+                f"SELECT * FROM {self.stages_read} AS stage_runs WHERE device_id = ? ORDER BY id DESC",
                 (insp["device_id"],),
             ).fetchall()
         ]
@@ -1642,14 +1831,20 @@ class AndroidInspectionDB:
                     (inspection_id, slot_no),
                 )
 
-            cur = conn.execute(
-                """
-                INSERT INTO photos
-                    (appraisal_id, inspection_id, slot_no, attempt_no, object_key, quality_status, analysis_status, captured_at)
-                VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (inspection_id, slot_no, attempt_no, object_key, quality_status, analysis_status, now),
-            )
+            fields = (inspection_id, slot_no, attempt_no, object_key, quality_status, analysis_status, now)
+            if self.database_url:
+                cur = conn.execute("""
+                    INSERT INTO photos
+                        (case_id, purpose, inspection_id, slot_no, attempt_no, object_key,
+                         quality_status, analysis_status, captured_at)
+                    VALUES (?, 'INSPECTION', ?, ?, ?, ?, ?, ?, ?)
+                """, (insp["device_id"], *fields))
+            else:
+                cur = conn.execute("""
+                    INSERT INTO photos
+                        (inspection_id, slot_no, attempt_no, object_key, quality_status, analysis_status, captured_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, fields)
             photo_id = int(cur.lastrowid)
 
             conn.execute(
@@ -1661,8 +1856,9 @@ class AndroidInspectionDB:
                 (inspection_id,),
             )
             self._start_or_switch_stage(conn, insp["device_id"], inspection_id, staff_id, "APPEARANCE")
-            row = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
-            return dict(row)
+            photo = dict(conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone())
+            photo["defects"] = []
+            return photo
 
     def save_photo_defects(
         self,
@@ -1679,36 +1875,54 @@ class AndroidInspectionDB:
             if photo["inspection_id"] is not None:
                 self._assert_inspection_editable(conn, photo["inspection_id"])
 
-            conn.execute("DELETE FROM defects WHERE photo_id = ?", (photo_id,))
-            for d in defects:
-                conn.execute(
-                    """
-                    INSERT INTO defects
-                        (photo_id, defect_type, x, y, width, height, confidence, detected_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        photo_id,
-                        str(d["defect_type"]).upper()[:16],
-                        round(float(d["x"]), 7),
-                        round(float(d["y"]), 7),
-                        round(float(d["width"]), 7),
-                        round(float(d["height"]), 7),
-                        round(float(d["confidence"]), 4),
-                        now,
-                    ),
-                )
-            conn.execute(
-                "UPDATE photos SET analysis_status = ? WHERE id = ?",
-                (analysis_status, photo_id),
-            )
-            saved_defects = [
-                dict(r)
-                for r in conn.execute("SELECT * FROM defects WHERE photo_id = ? ORDER BY confidence DESC", (photo_id,)).fetchall()
+            normalized = [
+                {
+                    "photo_id": photo_id,
+                    "defect_type": str(d["defect_type"]).upper()[:16],
+                    "x": round(float(d["x"]), 7),
+                    "y": round(float(d["y"]), 7),
+                    "width": round(float(d["width"]), 7),
+                    "height": round(float(d["height"]), 7),
+                    "confidence": round(float(d["confidence"]), 4),
+                    "detected_at": now,
+                }
+                for d in defects
             ]
+            if self.database_url:
+                conn.execute(
+                    "UPDATE photos SET defects = ?, analysis_status = ? WHERE id = ?",
+                    (json.dumps(normalized, allow_nan=False), analysis_status, photo_id),
+                )
+            else:
+                conn.execute("DELETE FROM defects WHERE photo_id = ?", (photo_id,))
+                for d in normalized:
+                    conn.execute("""
+                        INSERT INTO defects
+                            (photo_id, defect_type, x, y, width, height, confidence, detected_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (photo_id, d["defect_type"], d["x"], d["y"], d["width"], d["height"], d["confidence"], now))
+                conn.execute("UPDATE photos SET analysis_status = ? WHERE id = ?", (analysis_status, photo_id))
             updated_photo = dict(conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone())
-            updated_photo["defects"] = saved_defects
+            self._load_defects(conn, [updated_photo])
             return updated_photo
+
+    def _load_defects(self, conn: Any, photos: list[dict[str, Any]]) -> None:
+        """MariaDB の JSON と SQLite の傷検出行を同じ形式で返す。"""
+        if not photos:
+            return
+        if self.database_url:
+            for photo in photos:
+                photo["defects"] = sorted(json.loads(photo["defects"]), key=lambda d: d["confidence"], reverse=True)
+            return
+        by_id = {p["id"]: p for p in photos}
+        for photo in photos:
+            photo["defects"] = []
+        placeholders = ",".join("?" for _ in photos)
+        for d in conn.execute(
+            f"SELECT * FROM defects WHERE photo_id IN ({placeholders}) ORDER BY confidence DESC",
+            list(by_id),
+        ).fetchall():
+            by_id[d["photo_id"]]["defects"].append(dict(d))
 
     def update_inspection_ai_grade(self, inspection_id: int, ai_grade: str) -> dict[str, Any]:
         """E005 inspections.ai_grade を更新する。"""
@@ -1748,22 +1962,9 @@ class AndroidInspectionDB:
                 "UPDATE inspections SET verified_grade = ?, grade_reason = ? WHERE id = ?",
                 (grade, reason, inspection_id),
             )
-            # 外観結果も E006 inspection_results に記録
-            conn.execute(
-                """
-                INSERT INTO inspection_results
-                    (inspection_id, item_code, source, result, value_text, note, recorded_by, recorded_at)
-                VALUES (?, 'APPEARANCE', ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    inspection_id,
-                    SOURCE_MANUAL,
-                    RESULT_PASS,
-                    f"等級 {grade}（AI判定: {ai_grade or '未判定'}）",
-                    reason,
-                    staff_id,
-                    now,
-                ),
+            self._record_item(
+                conn, inspection_id, "APPEARANCE", SOURCE_MANUAL, RESULT_PASS,
+                f"等級 {grade}（AI判定: {ai_grade or '未判定'}）", reason, staff_id, now,
             )
             conn.execute(
                 """
@@ -1792,10 +1993,7 @@ class AndroidInspectionDB:
             if not row:
                 return None
             data = dict(row)
-            data["defects"] = [
-                dict(r)
-                for r in conn.execute("SELECT * FROM defects WHERE photo_id = ? ORDER BY confidence DESC", (photo_id,)).fetchall()
-            ]
+            self._load_defects(conn, [data])
             return data
 
     def get_appearance_summary(self, inspection_id: int) -> dict[str, Any]:
@@ -1816,20 +2014,11 @@ class AndroidInspectionDB:
                     (inspection_id,),
                 ).fetchall()
             ]
-            photo_ids = [p["id"] for p in all_photos]
-            defects_by_photo: dict[int, list[dict[str, Any]]] = {}
-            if photo_ids:
-                placeholders = ",".join("?" for _ in photo_ids)
-                for d in conn.execute(
-                    f"SELECT * FROM defects WHERE photo_id IN ({placeholders}) ORDER BY confidence DESC",
-                    photo_ids,
-                ).fetchall():
-                    defects_by_photo.setdefault(d["photo_id"], []).append(dict(d))
+            self._load_defects(conn, all_photos)
 
             # 各スロットで採用中(ACCEPTED)があればそれ、なければ最新試行を現在表示用にする
             slots: dict[int, dict[str, Any]] = {}
             for p in all_photos:
-                p["defects"] = defects_by_photo.get(p["id"], [])
                 sn = int(p["slot_no"])
                 if sn not in slots:
                     slots[sn] = p
@@ -1874,28 +2063,23 @@ class AndroidInspectionDB:
             insp = bundle["inspection"]
             eff = bundle["effective_results"]
 
-            # 既存在庫レコード確認
+            case_key = "case_id" if self.database_url else "device_id"
             inv_row = conn.execute(
-                "SELECT * FROM inventory WHERE device_id = ?", (insp["device_id"],)
+                f"SELECT * FROM inventory WHERE {case_key} = ?", (insp["device_id"],)
             ).fetchone()
-
-            # 直近の利用制限照会確認
+            checks = ("(SELECT * FROM inspection_results WHERE record_kind='RESTRICTION') AS rc"
+                      if self.database_url else "restriction_checks")
             rc_row = conn.execute(
-                "SELECT * FROM restriction_checks WHERE inspection_id = ? ORDER BY id DESC LIMIT 1",
+                f"SELECT * FROM {checks} WHERE inspection_id = ? ORDER BY id DESC LIMIT 1",
                 (inspection_id,),
             ).fetchone()
 
-            # 外観（割れ・欠け）確認
-            crack_row = conn.execute(
-                """
-                SELECT COUNT(*) AS cnt
-                FROM defects d
-                JOIN photos p ON p.id = d.photo_id
-                WHERE p.inspection_id = ? AND p.quality_status = 'ACCEPTED' AND d.defect_type = 'CRACK'
-                """,
+            photos = [dict(r) for r in conn.execute(
+                "SELECT * FROM photos WHERE inspection_id = ? AND quality_status = 'ACCEPTED'",
                 (inspection_id,),
-            ).fetchone()
-            has_crack = bool(crack_row and int(crack_row["cnt"]) > 0)
+            ).fetchall()]
+            self._load_defects(conn, photos)
+            has_crack = any(d["defect_type"] == "CRACK" for p in photos for d in p["defects"])
 
             # OS判別（未確認項目の対象をOSに合わせる）
             is_ios = bool(
@@ -2003,15 +2187,19 @@ class AndroidInspectionDB:
             insp = self._assert_inspection_editable(conn, inspection_id)
             device_id = insp["device_id"]
 
-            # 1. E009 restriction_checks 保存
-            cur_rc = conn.execute(
-                """
-                INSERT INTO restriction_checks
-                    (inspection_id, carrier, source, result, carrier_result, checked_by, checked_at)
-                VALUES (?, ?, 'MANUAL', ?, ?, ?, ?)
-                """,
-                (inspection_id, (carrier or "SIMフリー").strip(), norm_result, raw_mark, staff_id, now),
-            )
+            carrier_name = (carrier or "SIMフリー").strip()
+            if self.database_url:
+                cur_rc = conn.execute("""
+                    INSERT INTO inspection_results
+                        (inspection_id, record_kind, carrier, source, result, carrier_result, recorded_at)
+                    VALUES (?, 'RESTRICTION', ?, 'MANUAL', ?, ?, ?)
+                """, (inspection_id, carrier_name, norm_result, raw_mark, now))
+            else:
+                cur_rc = conn.execute("""
+                    INSERT INTO restriction_checks
+                        (inspection_id, carrier, source, result, carrier_result, checked_by, checked_at)
+                    VALUES (?, ?, 'MANUAL', ?, ?, ?, ?)
+                """, (inspection_id, carrier_name, norm_result, raw_mark, staff_id, now))
             restriction_check_id = int(cur_rc.lastrowid)
 
             # 2. 管理番号（先頭ゼロ保持の6桁連番）を採番
@@ -2019,39 +2207,22 @@ class AndroidInspectionDB:
             next_num = int(max_row["max_id"]) + 1
             inventory_code = f"{next_num:06d}"
 
-            # 3. E011 inventory 保存（R03/R04複合FK、R08 three_star_status='PENDING'、R09 status='INSPECTED'）
-            cur_inv = conn.execute(
-                """
-                INSERT INTO inventory
-                    (device_id, inspection_id, restriction_check_id, inventory_code,
-                     buy_amount_yen, sell_amount_yen, sale_grade, three_star_status,
-                     status, decided_by, decided_at, registered_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', 'INSPECTED', ?, ?, ?)
-                """,
-                (
-                    device_id,
-                    inspection_id,
-                    restriction_check_id,
-                    inventory_code,
-                    int(buy_amount_yen),
-                    int(sell_amount_yen),
-                    grade,
-                    staff_id,
-                    now,
-                    now,
-                ),
-            )
+            amounts = (restriction_check_id, inventory_code, int(buy_amount_yen), int(sell_amount_yen), grade)
+            if self.database_url:
+                cur_inv = conn.execute("""
+                    INSERT INTO inventory
+                        (case_id, restriction_check_id, inventory_code, buy_amount_yen, sell_amount_yen,
+                         sale_grade, three_star_status, status, decided_at, registered_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 'INSPECTED', ?, ?)
+                """, (device_id, *amounts, now, now))
+            else:
+                cur_inv = conn.execute("""
+                    INSERT INTO inventory
+                        (device_id, inspection_id, restriction_check_id, inventory_code, buy_amount_yen,
+                         sell_amount_yen, sale_grade, three_star_status, status, decided_by, decided_at, registered_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', 'INSPECTED', ?, ?, ?)
+                """, (device_id, inspection_id, *amounts, staff_id, now, now))
             inventory_id = int(cur_inv.lastrowid)
-
-            # 4. E017 inventory_events 初回履歴保存（R09: old_status=NULL, new_status='INSPECTED'）
-            conn.execute(
-                """
-                INSERT INTO inventory_events
-                    (inventory_id, old_status, new_status, actor_id, occurred_at)
-                VALUES (?, NULL, 'INSPECTED', ?, ?)
-                """,
-                (inventory_id, staff_id, now),
-            )
 
             # 5. 検査完了・接続状態更新・作業時間終了・監査ログ記録
             conn.execute("UPDATE inspections SET completed_at = ? WHERE id = ?", (now, inspection_id))
@@ -2063,28 +2234,38 @@ class AndroidInspectionDB:
                 """,
                 (inspection_id,),
             )
-            conn.execute(
-                "UPDATE stage_runs SET finished_at = ? WHERE device_id = ? AND finished_at IS NULL",
-                (now, device_id),
-            )
-            self._log_audit(
-                conn,
-                staff_id,
-                "STAFF",
-                "INVENTORY_REGISTERED",
-                "inventory",
-                inventory_id,
-                "SUCCESS",
-                f"inventory_code={inventory_code}, inspection_id={inspection_id}, sale_grade={grade}",
-            )
+            detail = f"inventory_code={inventory_code}, inspection_id={inspection_id}, sale_grade={grade}"
+            if self.database_url:
+                conn.execute("""
+                    UPDATE work_events SET finished_at = ?
+                    WHERE case_id = ? AND event_type = 'STAGE' AND finished_at IS NULL
+                """, (now, device_id))
+                # 11テーブル版では監査ログが在庫変更履歴を兼ねる。
+                conn.execute("""
+                    INSERT INTO audit_logs
+                        (actor_id, actor_type, action_code, target_type, target_id, outcome,
+                         occurred_at, detail, old_status, new_status)
+                    VALUES (?, 'STAFF', 'INVENTORY_REGISTERED', 'inventory', ?, 'SUCCESS', ?, ?, NULL, 'INSPECTED')
+                """, (staff_id, inventory_id, now, detail))
+                events_sql = """
+                    SELECT id, target_id AS inventory_id, old_status, new_status, actor_id, occurred_at
+                    FROM audit_logs WHERE target_type = 'inventory' AND target_id = ? AND new_status IS NOT NULL
+                    ORDER BY id
+                """
+            else:
+                conn.execute(
+                    "UPDATE stage_runs SET finished_at = ? WHERE device_id = ? AND finished_at IS NULL",
+                    (now, device_id),
+                )
+                conn.execute("""
+                    INSERT INTO inventory_events (inventory_id, old_status, new_status, actor_id, occurred_at)
+                    VALUES (?, NULL, 'INSPECTED', ?, ?)
+                """, (inventory_id, staff_id, now))
+                self._log_audit(conn, staff_id, "STAFF", "INVENTORY_REGISTERED", "inventory", inventory_id, "SUCCESS", detail)
+                events_sql = "SELECT * FROM inventory_events WHERE inventory_id = ? ORDER BY id"
 
             inv_row = dict(conn.execute("SELECT * FROM inventory WHERE id = ?", (inventory_id,)).fetchone())
-            ev_rows = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM inventory_events WHERE inventory_id = ? ORDER BY id ASC", (inventory_id,)
-                ).fetchall()
-            ]
+            ev_rows = [dict(r) for r in conn.execute(events_sql, (inventory_id,)).fetchall()]
             return {"inventory": inv_row, "inventory_events": ev_rows}
 
     @staticmethod

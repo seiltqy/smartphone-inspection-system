@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
 from app.android.adb_client import AdbClient, parse_parcel_string, round_storage_gb  # noqa: E402
-from app.android.db import AndroidInspectionDB, MARIADB_SCHEMA_PATH, _split_sql_script  # noqa: E402
+from app.android.db import AndroidInspectionDB, _split_sql_script  # noqa: E402
 from app.android.router import create_android_router  # noqa: E402
 from app.ios.ios_client import IosClient  # noqa: E402
 from app.vision.router import create_vision_router  # noqa: E402
@@ -302,11 +302,44 @@ def test_full_ios_inspection_flow(client: SyncAsgiClient):
 
 
 def test_mariadb_schema_file_and_splitter():
-    """後藤さんのMariaDB対応ローダーが18テーブルのDDLを正しく分割できることを確認。"""
-    assert MARIADB_SCHEMA_PATH.is_file()
-    statements = _split_sql_script(MARIADB_SCHEMA_PATH.read_text(encoding="utf-8"))
+    """XAMPP用の11テーブルのDDLを正しく分割できることを確認。"""
+    schema = REPO_ROOT / "db" / "mysql" / "schema.sql"
+    statements = _split_sql_script(schema.read_text(encoding="utf-8"))
     create_tables = [s for s in statements if s.upper().startswith("CREATE TABLE")]
-    assert len(create_tables) == 18
+    assert len(create_tables) == 11
+    assert {s.split()[2] for s in create_tables} == {
+        "accounts", "device_cases", "inspections", "inspection_results", "photos", "inventory",
+        "work_events", "audit_logs", "station_connections", "web_sessions", "unlock_requests",
+    }
+
+
+def test_demo_vision_isolated(client: SyncAsgiClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """デモの模擬iPhoneと撮影画像を通常の検査から分離する。"""
+    db = AndroidInspectionDB(tmp_path / "demo.sqlite3")
+    client.app.include_router(create_android_router(db=db, demo=True), prefix="/demo")
+    client.app.include_router(
+        create_vision_router(db=db, storage_dir=tmp_path / "demo-photos", demo=True), prefix="/demo",
+    )
+    monkeypatch.setattr("app.vision.router.detect_defects_with_gemini", lambda *_: pytest.fail("デモで外部APIを使用"))
+    api = "/demo/api/android"
+    devices = client.get(api + "/station/devices").json()
+    assert not devices["ios_available"] and not devices["adb_available"]
+    connection = client.post(api + "/station/demo-ios-device", json={}).json()["connections"][0]
+    received = client.post(api + "/receptions", json={"connection_id": connection["id"]}).json()
+    assert received["effective_results"]["FELICA"]["result"] == "NA"
+    inspection_id = received["inspection"]["id"]
+    capture = client.post(
+        f"/demo/api/vision/inspections/{inspection_id}/demo-capture",
+        json={"scenario": "grade_a", "slot_no": 1},
+    )
+    assert capture.status_code == 200
+    photo = capture.json()["appearance"]["slots_detail"]["1"]["photo"]
+    for key in ("image_url", "enhanced_image_url"):
+        url = photo[key]
+        assert url.startswith("/demo/api/vision/photos/")
+        assert client.get(url).status_code == 200
+        assert client.get(url.removeprefix("/demo")).status_code == 404
+    assert client.get("/api/android/home").json()["counts"]["ongoing"] == 0
 
 
 def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):

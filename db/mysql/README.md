@@ -1,18 +1,15 @@
-# XAMPP MariaDB 10.4 用データベース定義
+# XAMPP MariaDB 10.4
 
-DB設計書（18テーブル `E001`〜`E020`、制約ルール `R01`〜`R14`）に対応した MariaDB 10.4 用DDLです。
+11テーブル設計書（2026-12-09版）に対応する。論理項目は126、主キーは各表に1本、外部キーは計10本。日時はUTCの DATETIME(6)、傷検出配列は MariaDB の JSON を使う。採用画像・検査台の接続枠・初期化ジョブの条件付き一意制約には不可視生成列を使う。
 
-## セットアップ手順
-1. XAMPP Control Panel で **MySQL** を起動する
-2. データベース作成＆スキーマ投入：
-   ```powershell
-   Copy-Item .env.example .env
-   C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE IF NOT EXISTS smartphone_inspection CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-   Get-Content -Raw db\mysql\schema.sql | C:\xampp\mysql\bin\mysql.exe -u root smartphone_inspection
-   ```
-3. `.env` ファイルの `DATABASE_URL` の先頭 `#` を外して有効化する：
-   ```env
-   DATABASE_URL=mysql+pymysql://root@127.0.0.1:3306/smartphone_inspection?charset=utf8mb4
-   ```
-4. `pip install pymysql` を実行してバックエンドを起動すると、自動で XAMPP MariaDB に接続します。
-   （`DATABASE_URL` が未設定の場合は従来の開発用 SQLite に自動フォールバックします）
+XAMPP Control Panel で MySQL を起動し、プロジェクトのルートから空のDBに取り込む。
+
+```powershell
+C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE smartphone_inspection CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+C:\xampp\mysql\bin\mysql.exe -u root --default-character-set=utf8mb4 --abort-source-on-error smartphone_inspection -e "source db/mysql/schema.sql"
+python scripts/validate_mysql_schema.py
+```
+
+プロジェクト直下に `.env` がなければ、PowerShell で `Copy-Item .env.example .env` を実行する。既存の `.env` がある場合は `DATABASE_URL` の設定を確認する。
+
+MariaDB版の初期状態では従業員も案件も0件。受付には有効な管理者アカウントが必要。開発用SQLiteは従来のスキーマを使用する。

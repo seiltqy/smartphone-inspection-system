@@ -1,0 +1,6 @@
+# テキストファイルは全OSでLFに統一し、バイナリは自動判定する。
+* text=auto eol=lf
+
+# WindowsのバッチファイルはCRLFでチェックアウトする。
+*.bat text eol=crlf
+*.cmd text eol=crlf

@@ -62,8 +62,13 @@ def _decode_data_url_or_b64(raw: str) -> bytes:
 def create_vision_router(
     db: AndroidInspectionDB | None = None,
     storage_dir: Path | None = None,
+    *,
+    demo: bool = False,
 ) -> APIRouter:
+    if demo and (db is None or db.database_url or storage_dir is None):
+        raise ValueError("デモ専用のSQLiteデータベースと写真保存先が必要です。")
     router = APIRouter(prefix="/api/vision", tags=["vision"])
+    image_base = "/demo/api/vision/photos" if demo else "/api/vision/photos"
     _db = db or AndroidInspectionDB()
     _storage = storage_dir or DEFAULT_STORAGE_DIR
     _storage.mkdir(parents=True, exist_ok=True)
@@ -72,7 +77,7 @@ def create_vision_router(
         return HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message})
 
     def _run_defect_detection(image_path: Path, slot_no: int) -> tuple[str, list[dict[str, Any]]]:
-        gem = detect_defects_with_gemini(image_path, slot_no)
+        gem = None if demo else detect_defects_with_gemini(image_path, slot_no)
         if gem is not None:
             return f"opencv+{gem['engine']}", gem["defects"]
         return "opencv-local", detect_defects_local(image_path)
@@ -97,8 +102,8 @@ def create_vision_router(
             photo = summary["slots"].get(slot_no)
             if photo:
                 p_copy = dict(photo)
-                p_copy["image_url"] = f"/api/vision/photos/{photo['id']}/image"
-                p_copy["enhanced_image_url"] = f"/api/vision/photos/{photo['id']}/image?enhanced=true"
+                p_copy["image_url"] = f"{image_base}/{photo['id']}/image"
+                p_copy["enhanced_image_url"] = p_copy["image_url"] + "?enhanced=true"
                 if photo["quality_status"] == "ACCEPTED":
                     all_defects.extend(photo.get("defects", []))
                 meta["photo"] = p_copy
@@ -111,10 +116,10 @@ def create_vision_router(
         summary["grade_explanation"] = summary.get("grade_explanation") or grade_info["reason"]
         summary["engine_mode"] = (
             f"OpenCV + gemini:{get_gemini_model()}"
-            if is_gemini_configured()
+            if not demo and is_gemini_configured()
             else "opencv-local"
         )
-        summary["gemini_configured"] = is_gemini_configured()
+        summary["gemini_configured"] = not demo and is_gemini_configured()
         summary["opencv_available"] = True
         summary["opencv_version"] = get_opencv_version()
         return summary
@@ -128,11 +133,11 @@ def create_vision_router(
             "defect_labels": DEFECT_TYPE_LABELS,
             "opencv_available": True,
             "opencv_version": get_opencv_version(),
-            "gemini_configured": is_gemini_configured(),
+            "gemini_configured": not demo and is_gemini_configured(),
             "gemini_model": get_gemini_model(),
             "engine_mode": (
                 f"OpenCV + gemini:{get_gemini_model()}"
-                if is_gemini_configured()
+                if not demo and is_gemini_configured()
                 else "opencv-local"
             ),
         }
