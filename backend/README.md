@@ -18,6 +18,22 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
+## XAMPPのデータベースを使用する場合
+
+XAMPP Control Panelから「MySQL」（実体はMariaDB 10.4）を起動してから、リポジトリルートでデータベースとテーブルを作成します。
+
+```powershell
+Copy-Item ..\.env.example ..\.env
+Set-Location ..
+C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE IF NOT EXISTS smartphone_inspection CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+Get-Content -Raw db\mysql\schema.sql | C:\xampp\mysql\bin\mysql.exe -u root smartphone_inspection
+$env:DATABASE_URL = 'mysql+pymysql://root@127.0.0.1:3306/smartphone_inspection?charset=utf8mb4'
+Set-Location backend
+uvicorn app.main:app --reload
+```
+
+XAMPPのrootユーザーにパスワードを設定している場合は、接続URLにもURLエンコードしたパスワードを指定してください。バックエンドは環境変数を優先し、未設定ならリポジトリ直下の `.env` を読み込みます。どちらにも `DATABASE_URL` がない場合は従来のSQLiteを使用します。DDLと制約の詳細は `db/mysql/README.md` を参照してください。
+
 ## サブフォルダと担当
 - `app/models/`：DBモデル定義（後藤）
 - `app/ios/`：iPhone連携 `pymobiledevice3`（諏訪）
