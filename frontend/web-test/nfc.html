@@ -56,7 +56,7 @@
         return;
       }
       try {
-        const infoRes = await fetch(`/api/android/web-sessions/${encodeURIComponent(token)}`);
+        const infoRes = await fetch(`../api/android/web-sessions/${encodeURIComponent(token)}`);
         const info = await infoRes.json().catch(() => ({}));
         if (!infoRes.ok) {
           throw { status: infoRes.status, message: info?.detail?.message || "セッション取得エラー" };
@@ -65,7 +65,7 @@
           showCard("nfc-expired");
           return;
         }
-        const res = await fetch(`/api/android/web-sessions/${encodeURIComponent(token)}/nfc`, {
+        const res = await fetch(`../api/android/web-sessions/${encodeURIComponent(token)}/nfc`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

@@ -6,7 +6,9 @@
 const API = "/api/android";
 
 const state = {
-  currentScreen: "PC-03",
+  currentScreen: "PC-01",
+  demo: false,
+  staffId: 1,
   connections: [],
   selectedConnection: null,
   bundle: null, // { inspection, received_device, application, effective_results, reset_jobs, wipe_events, ... }
@@ -59,14 +61,15 @@ const WEB_RESULT_ITEMS = [
 
 // ------------------------------------------------------------------ HTTP helper
 async function apiFetch(path, options = {}) {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(`${state.demo ? "/demo" : ""}${API}${path}`, {
+    credentials: state.demo ? "omit" : "same-origin",
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = data?.detail?.message || data?.detail || `HTTP ${res.status}`;
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), { status: res.status, field: data?.detail?.field });
   }
   return data;
 }
@@ -100,7 +103,7 @@ function escapeHtml(s) {
 }
 
 // ------------------------------------------------------------------ 画面遷移
-function showScreen(screenId) {
+function showScreen(screenId, scan = false) {
   clearAlert();
   if (state.pollTimer) {
     clearInterval(state.pollTimer);
@@ -109,12 +112,26 @@ function showScreen(screenId) {
 
   state.currentScreen = screenId;
   document.querySelectorAll(".screen").forEach((sec) => sec.classList.add("hidden"));
-  const target = document.getElementById(`screen-${screenId}`);
+  const userFormScreen = screenId === "PC-19" || screenId === "PC-20";
+  const target = document.getElementById(userFormScreen ? "screen-user-form" : `screen-${screenId}`);
   if (target) target.classList.remove("hidden");
   document.getElementById("screen-badge").textContent = screenId;
 
   // ステッパー表示更新
   const stepper = document.getElementById("stepper-bar");
+  const navId = {
+    "PC-02": "nav-home", "PC-13": "nav-inventory", "PC-15": "nav-work-time",
+    "PC-16": "nav-users", "PC-19": "nav-users", "PC-20": "nav-users",
+  }[screenId] || "nav-station";
+  stepper.classList.toggle("hidden", navId !== "nav-station");
+  document.getElementById("adb-status-label").classList.toggle("hidden", navId !== "nav-station");
+  for (const button of document.querySelectorAll(".nav-button")) {
+    const active = button.id === navId;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  document.title = document.getElementById(navId).textContent + " | 中古スマホ検品システム";
   const hasInspection = Boolean(state.bundle?.inspection);
   stepper.querySelectorAll(".step-pill[data-screen]").forEach((btn) => {
     const sc = btn.getAttribute("data-screen");
@@ -129,7 +146,12 @@ function showScreen(screenId) {
     }
   });
 
-  if (screenId === "PC-03") loadStationDevices(false);
+  if (screenId === "PC-02") loadHome();
+  if (screenId === "PC-13") loadInventory();
+  if (screenId === "PC-15") loadWorkTime();
+  if (screenId === "PC-16") loadUsers();
+  if (!userFormScreen) document.getElementById("user-form").reset();
+  if (screenId === "PC-03") loadStationDevices(scan);
   if (screenId === "PC-04") renderReceptionScreen();
   if (screenId === "PC-05") loadLockCheck();
   if (screenId === "PC-06") renderUnlockRequestScreen();
@@ -141,12 +163,69 @@ function showScreen(screenId) {
 
 window.showScreen = showScreen;
 
+// PC-02: ホーム
+const homeDate = new Intl.DateTimeFormat("ja-JP", {
+  year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Tokyo",
+});
+let homeRequest;
+
+function downloadCsv(filename, rows) {
+  function field(value) {
+    let text = String(value ?? "");
+    // 表計算ソフトで入力値が数式として実行されるのを防ぐ。
+    if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"', '""') + '"';
+  }
+  const csv = rows.map(row => row.map(field).join(",")).join("\r\n");
+  const blob = new Blob(["\uFEFF", csv, "\r\n"], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename + ".csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+async function loadHome() {
+  homeRequest?.abort();
+  const request = new AbortController();
+  homeRequest = request;
+  const body = document.getElementById("home-devices");
+  const counters = document.querySelectorAll("[data-count]");
+  for (const el of counters) el.textContent = "—";
+  body.innerHTML = '<tr><td class="home-empty" colspan="5">読み込み中…</td></tr>';
+  try {
+    const { counts, recent } = await apiFetch("/home", { signal: request.signal });
+    if (request.signal.aborted || state.currentScreen !== "PC-02") return;
+    for (const el of counters) {
+      el.textContent = counts[el.dataset.count].toLocaleString("ja-JP");
+      const unit = document.createElement("small");
+      unit.textContent = "台";
+      el.append(unit);
+    }
+    if (!recent.length) {
+      body.firstElementChild.cells[0].textContent = "登録した端末はまだありません。";
+      return;
+    }
+    body.replaceChildren();
+    for (const device of recent) {
+      const row = body.insertRow();
+      const values = [device.inventory_code, device.model_name, device.sale_grade,
+        device.status, homeDate.format(new Date(device.registered_at))];
+      for (const value of values) row.insertCell().textContent = value ?? "—";
+    }
+  } catch (err) {
+    if (request.signal.aborted || state.currentScreen !== "PC-02") return;
+    body.innerHTML = '<tr><td class="home-empty" colspan="5">データを取得できませんでした。 <button class="btn btn-sm">再読み込み</button></td></tr>';
+    body.querySelector("button").addEventListener("click", loadHome);
+  }
+}
+
 // ------------------------------------------------------------------ PC-03: 検査台
 async function loadStationDevices(scan = true) {
   try {
     const data = await apiFetch(`/station/devices?scan=${scan}`);
     state.connections = data.connections || [];
-    document.getElementById("adb-status-label").textContent = data.adb_available
+    document.getElementById("adb-status-label").textContent = state.demo ? "模擬端末のみ" : data.adb_available
       ? "ADB利用可能（接続監視OK）"
       : "ADB未検出（デモ利用可）";
     renderStationTable();
@@ -158,7 +237,9 @@ async function loadStationDevices(scan = true) {
 function renderStationTable() {
   const tbody = document.getElementById("station-table-body");
   if (!state.connections.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="muted">接続されているAndroid端末がありません。「USB端末を再スキャン」または「デモ端末追加」を押してください。</td></tr>`;
+    const message = state.demo ? "「デモ端末追加」を押して検査を始めてください。"
+      : "接続されているAndroid端末がありません。「USB端末を再スキャン」または「デモ端末追加」を押してください。";
+    tbody.innerHTML = `<tr><td colspan="6" class="muted">${message}</td></tr>`;
     return;
   }
 
@@ -282,7 +363,7 @@ window.confirmReception = async function (applicationId) {
       body: JSON.stringify({
         connection_id: state.selectedConnection.id,
         application_id: applicationId,
-        staff_id: 1,
+        staff_id: state.staffId,
       }),
     });
     showScreen("PC-05");
@@ -322,7 +403,7 @@ async function chooseLockRoute(route) {
   try {
     state.bundle = await apiFetch(`/inspections/${state.bundle.inspection.id}/lock-route`, {
       method: "POST",
-      body: JSON.stringify({ lock_route: route, staff_id: 1 }),
+      body: JSON.stringify({ lock_route: route, staff_id: state.staffId }),
     });
     if (route === "RESET_AND_INSPECT") {
       showScreen("PC-18");
@@ -368,7 +449,7 @@ async function submitUnlockRequest(status) {
         note,
         status,
         channel,
-        staff_id: 1,
+        staff_id: state.staffId,
       }),
     });
     state.bundle = data.bundle;
@@ -442,7 +523,7 @@ async function runReset({ executeRealReset = false, simulateFailure = false } = 
       body: JSON.stringify({
         execute_real_reset: executeRealReset,
         simulate_failure: simulateFailure,
-        staff_id: 1,
+        staff_id: state.staffId,
       }),
     });
     state.bundle = data.bundle;
@@ -517,7 +598,7 @@ async function runInternalScan() {
   try {
     const data = await apiFetch(`/inspections/${state.bundle.inspection.id}/internal-scan`, {
       method: "POST",
-      body: JSON.stringify({ run_companion_app: true, staff_id: 1 }),
+      body: JSON.stringify({ run_companion_app: true, staff_id: state.staffId }),
     });
     state.bundle = data.bundle;
     renderInternalScreen();
@@ -545,7 +626,7 @@ async function issueWebSession(purpose) {
   try {
     const data = await apiFetch(`/inspections/${state.bundle.inspection.id}/web-sessions`, {
       method: "POST",
-      body: JSON.stringify({ purpose, ttl_minutes: 30, staff_id: 1 }),
+      body: JSON.stringify({ purpose, ttl_minutes: 30, staff_id: state.staffId }),
     });
     if (purpose === "DEVICE_TEST") {
       state.webSession = data;
@@ -627,7 +708,7 @@ async function saveManualResultsAndNext() {
   try {
     const data = await apiFetch(`/inspections/${state.bundle.inspection.id}/manual-results`, {
       method: "POST",
-      body: JSON.stringify({ items, staff_id: 1, advance_to_nfc: true }),
+      body: JSON.stringify({ items, staff_id: state.staffId, advance_to_nfc: true }),
     });
     state.bundle = data.bundle;
     showScreen("PC-09");
@@ -676,7 +757,7 @@ async function readFelica(demo = false) {
   try {
     const data = await apiFetch(`/inspections/${state.bundle.inspection.id}/felica-read`, {
       method: "POST",
-      body: JSON.stringify({ demo, timeout_seconds: 10, staff_id: 1 }),
+      body: JSON.stringify({ demo, timeout_seconds: 10, staff_id: state.staffId }),
     });
     state.bundle = data.bundle;
     renderNfcFelicaStatus();
@@ -691,7 +772,7 @@ async function markFelicaWipeDone() {
   try {
     const data = await apiFetch(`/inspections/${state.bundle.inspection.id}/felica-wipe`, {
       method: "POST",
-      body: JSON.stringify({ result: "SUCCESS", note: "おサイフケータイご利用状況確認・データ消去済み", staff_id: 1 }),
+      body: JSON.stringify({ result: "SUCCESS", note: "おサイフケータイご利用状況確認・データ消去済み", staff_id: state.staffId }),
     });
     state.bundle = data.bundle;
     renderNfcFelicaStatus();
@@ -724,7 +805,11 @@ async function refreshInspectionBundle() {
 
 // ------------------------------------------------------------------ イベント配線
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("nav-station").addEventListener("click", () => showScreen("PC-03"));
+  document.getElementById("nav-home").addEventListener("click", () => showScreen("PC-02"));
+  document.getElementById("nav-inventory").addEventListener("click", () => showScreen("PC-13"));
+  document.getElementById("nav-work-time").addEventListener("click", () => showScreen("PC-15"));
+  document.getElementById("nav-users").addEventListener("click", () => showScreen("PC-16"));
+  document.getElementById("nav-station").addEventListener("click", () => showScreen("PC-03", true));
   document.querySelectorAll(".step-pill[data-screen]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (btn.classList.contains("disabled")) return;
@@ -818,5 +903,5 @@ document.addEventListener("DOMContentLoaded", () => {
     showAlert("Android内部検査・動作テスト・NFC/FeliCa工程が完了しました！外観検査（PC-10）へ引き継ぎ可能です。", "ok");
   });
 
-  loadStationDevices(true);
+  showLogin();
 });
