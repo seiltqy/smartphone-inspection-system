@@ -7,9 +7,10 @@ PC-03（検査台）〜 PC-09（NFC・FeliCa）、PC-18（初期化）、およ�
 from __future__ import annotations
 
 import socket
+from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from .adb_client import AdbClient
 from .constants import (
@@ -27,12 +28,14 @@ from .constants import (
 )
 from .db import AndroidInspectionDB, DomainRuleError
 from .felica_bridge import read_felica_idm
+from .users import create_users_router
 from .schemas import (
     CompanionAppPayload,
     DemoDeviceRequest,
     FelicaReadRequest,
     FelicaWipeRequest,
     InternalScanRequest,
+    InventorySearch,
     LinkApplicationRequest,
     LockRouteRequest,
     ManualResultsRequest,
@@ -59,13 +62,35 @@ def _lan_ip() -> str:
 def create_android_router(
     db: AndroidInspectionDB | None = None,
     adb: AdbClient | None = None,
+    *,
+    demo: bool = False,
 ) -> APIRouter:
+    if demo and (db is None or db.database_url):
+        raise ValueError("デモ専用のSQLiteデータベースが必要です。")
     router = APIRouter(prefix="/api/android", tags=["android"])
     _db = db or AndroidInspectionDB()
     _adb = adb or AdbClient()
+    if demo:
+        _adb.adb_path = None
+    else:
+        router.include_router(create_users_router(_db))
 
     def _handle_domain_error(exc: DomainRuleError) -> HTTPException:
         return HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message})
+
+    @router.get("/home")
+    def home():
+        return _db.home_summary()
+
+    @router.post("/inventory/search")
+    def search_inventory(body: InventorySearch):
+        return _db.search_inventory(**body.model_dump())
+
+    @router.get("/work-time")
+    def work_time(start: date, end: date, staff_id: int | None = None, stage: str = Query("", max_length=32)):
+        if start > end or start == date.min or end == date.max:
+            raise HTTPException(status_code=422, detail="検索期間を確認してください。")
+        return _db.work_time(start, end, staff_id, stage)
 
     @router.get("/meta")
     def get_meta():
@@ -236,7 +261,8 @@ def create_android_router(
         if not serial:
             raise HTTPException(status_code=400, detail={"code": "NO_SERIAL", "message": "端末シリアルが未取得です。"})
 
-        callback_url = f"http://127.0.0.1:{request.url.port or 8000}/api/android/inspections/{inspection_id}/app-result"
+        prefix = "/demo" if demo else ""
+        callback_url = f"http://127.0.0.1:{request.url.port or 8000}{prefix}/api/android/inspections/{inspection_id}/app-result"
         scan_result = _adb.run_internal_auto_scan(
             serial=serial,
             inspection_id=inspection_id,
@@ -356,6 +382,8 @@ def create_android_router(
             path = f"/web-test/nfc.html?token={session['token']}"
         else:
             path = f"/web-test/index.html?token={session['token']}"
+        if demo:
+            path = "/demo" + path
         return {
             "session": session,
             "url": f"{scheme}://{host}:{port}{path}",
@@ -386,7 +414,7 @@ def create_android_router(
             raise _handle_domain_error(exc)
 
         serial = bundle["inspection"].get("serial_number")
-        use_demo = body.demo or _adb.is_demo(serial)
+        use_demo = demo or body.demo or _adb.is_demo(serial)
         res = read_felica_idm(timeout_seconds=body.timeout_seconds, demo=use_demo)
 
         updated = _db.record_inspection_results(
