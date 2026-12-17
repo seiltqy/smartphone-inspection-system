@@ -1,5 +1,5 @@
 :root {
-  /* スライド資料（画面レイアウト・ER図・EVM表）準拠の統一カラーパレット */
+
   --bg: #f5f7fa;
   --surface: #ffffff;
   --surface-sub: #eef3f8;
@@ -8,18 +8,15 @@
   --text: #1f2933;
   --muted: #52606d;
 
-  /* メインアクセント（スライド共通の濃紺） */
   --primary: #1b365d;
   --primary-hover: #142947;
   --primary-soft: #e8eff7;
   --primary-border: #b8cbe0;
 
-  /* サイドバー（スライドの画面レイアウト準拠：白〜淡グレー基調＋濃紺アクセント） */
   --sidebar-bg: #ffffff;
   --sidebar-text: #334e68;
   --sidebar-hover: #eef3f8;
 
-  /* ステータス色（落ち着いた業務トーン） */
   --ok-bg: #e6f4ea;
   --ok-text: #1b5e20;
   --ok-border: #a8dab5;
@@ -51,7 +48,6 @@ body {
   min-height: 100vh;
 }
 
-/* 左サイドバー（スライド共通ナビ：白基調＋濃紺アクティブ） */
 .sidebar {
   background: var(--sidebar-bg);
   color: var(--sidebar-text);
@@ -138,14 +134,12 @@ body {
   margin-bottom: 6px;
 }
 
-/* メインエリア */
 .main {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-/* 上部工程ステッパー（PC-04〜PC-11共通） */
 .stepper-bar {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -265,7 +259,6 @@ body {
   }
 }
 
-/* テーブル（スライドの濃紺ヘッダー／淡グレー見出し） */
 table {
   width: 100%;
   border-collapse: collapse;
@@ -294,7 +287,6 @@ thead th {
   font-weight: 600;
 }
 
-/* バッジ */
 .badge {
   display: inline-block;
   padding: 3px 10px;
@@ -333,7 +325,6 @@ thead th {
   border: 1px solid var(--primary-border);
 }
 
-/* ボタン・フォーム */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -535,7 +526,6 @@ textarea {
   font-size: 13px;
 }
 
-/* PC-02 */
 .home-metrics {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -599,7 +589,7 @@ textarea {
   .home-table:has(.home-empty) th:nth-child(4) { width: 27%; }
   .home-table .home-empty { font-size: 13px; padding: 24px 6px; }
 }
-/* PC-15 */
+
 #work-search {
   display: grid;
   grid-template-columns: minmax(368px, 1.25fr) minmax(240px, 1fr);
@@ -652,7 +642,7 @@ textarea {
   .work-period span:nth-of-type(2) { text-align: center; }
   .work-log th { font-size: 11px; }
 }
-/* PC-13 */
+
 #inventory-search {
   display: grid;
   grid-template-columns: 1.65fr 1.25fr 1.2fr .85fr 1.1fr 1fr;
@@ -708,7 +698,7 @@ textarea {
   #inventory-search input, #inventory-search button { grid-column: 1 / -1; }
   .inventory-table:has(#inventory-message:not(:empty)) table { display: none; }
 }
-/* PC-16・19・20 */
+
 #users-message:not(:empty) { margin-bottom: 14px; }
 #admin-name { overflow-wrap: anywhere; }
 #screen-PC-01 {
@@ -802,7 +792,6 @@ textarea {
   display: none !important;
 }
 
-/* ==================== PC-10 / PC-21 外観検査 ==================== */
 .vision-layout {
   display: grid;
   grid-template-columns: 1.15fr 0.85fr;
@@ -983,7 +972,6 @@ textarea {
   white-space: nowrap;
 }
 
-/* ==================== PC-11 / PC-12 総合判定・完了 ==================== */
 .unconfirmed-box {
   border: 2px dashed #b45309;
   background: var(--warn-bg);
@@ -1028,4 +1016,3 @@ input[type="number"]:focus {
   outline: 2px solid var(--primary-border);
   border-color: var(--primary);
 }
-

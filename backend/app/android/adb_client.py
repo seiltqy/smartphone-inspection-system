@@ -1,9 +1,3 @@
-"""Android実機（ADB経由）およびデモ端末の制御・内部検査モジュール。
-
-- Windows の `adb.exe`（PATHまたは `C:\\platform-tools\\adb.exe`）を自動検出して実行する。
-- 実機がない開発・画面確認時にも動作するよう、`DEMO-*` シリアルに対するシミュレータを備える。
-"""
-
 from __future__ import annotations
 
 import json
@@ -49,13 +43,11 @@ class AdbError(Exception):
 def round_storage_gb(total_bytes: int | None) -> int | None:
     if not total_bytes or total_bytes <= 0:
         return None
-    # /data パーティションはシステム領域を除いた容量になるため概算1.12倍で市販容量に丸める
     estimated_gb = (total_bytes / 1e9) * 1.12
     return min(STORAGE_SIZES_GB, key=lambda s: abs(s - estimated_gb))
 
 
 def parse_parcel_string(raw: str) -> str | None:
-    """`service call iphonesubinfo 1` のParcel出力から数字列（IMEI等）を復元する。"""
     chunks = re.findall(r"'([^']*)'", raw)
     if not chunks:
         return None
@@ -67,7 +59,6 @@ def parse_parcel_string(raw: str) -> str | None:
 
 
 class AdbClient:
-    """ADBコマンドとデモ端末を統合管理するクライアント。"""
 
     def __init__(self, adb_path: str | None = None, timeout: int = 20):
         self.adb_path = adb_path or self._find_adb()
@@ -145,7 +136,6 @@ class AdbClient:
         except AdbError:
             return ""
 
-    # ------------------------------------------------------------------ 端末検出
     def list_devices(self) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         if self.adb_path:
@@ -187,7 +177,6 @@ class AdbClient:
             results.append(dict(demo))
         return results
 
-    # ------------------------------------------------------------------ 基本情報読み取り
     def get_basic_info(self, serial: str) -> dict[str, Any]:
         if self.is_demo(serial):
             d = self._demo_devices.get(serial) or self.register_demo_device({"serial_number": serial})
@@ -216,7 +205,6 @@ class AdbClient:
         sdk = self._getprop(serial, "ro.build.version.sdk")
         os_version = f"Android {release}" + (f" (API {sdk})" if sdk else "") if release else None
 
-        # 容量取得 (df -k /data)
         capacity_gb = None
         try:
             df_out = self._shell(serial, "df -k /data")
@@ -228,7 +216,6 @@ class AdbClient:
         except AdbError:
             pass
 
-        # IMEI取得（Android 10+では権限により取れない機種あり）
         imei = None
         for cmd in ("service call iphonesubinfo 1", "service call iphonesubinfo 1 i32 0", "service call iphonesubinfo 4 i32 0"):
             try:
@@ -239,7 +226,6 @@ class AdbClient:
             except AdbError:
                 continue
 
-        # バッテリー情報
         battery_pct, cycle_count = self._read_battery_via_adb(serial)
 
         return {
@@ -263,7 +249,6 @@ class AdbClient:
             if m_cycle:
                 cycle_count = int(m_cycle.group(1))
             m_max_cap = re.search(r"Max charging|Charge counter\s*:\s*(\d+)", dump, re.IGNORECASE)
-            # Android 14+ dumpsys battery の state of health や sysfs 確認
             m_soh = re.search(r"state of health\s*:\s*(\d+)", dump, re.IGNORECASE)
             if m_soh:
                 battery_pct = int(m_soh.group(1))
@@ -283,7 +268,6 @@ class AdbClient:
             pass
         return battery_pct, cycle_count
 
-    # ------------------------------------------------------------------ PC-05: ロック状態確認
     def check_locks(self, serial: str) -> dict[str, Any]:
         if self.is_demo(serial):
             d = self._demo_devices.get(serial) or self.register_demo_device({"serial_number": serial})
@@ -320,7 +304,6 @@ class AdbClient:
                 ],
             }
 
-        # パスコード確認
         passcode_on = False
         try:
             trust = self._shell(serial, "dumpsys trust")
@@ -329,7 +312,6 @@ class AdbClient:
         except AdbError:
             pass
 
-        # Googleアカウント / FRP 確認
         google_accounts: list[str] = []
         try:
             acc_dump = self._shell(serial, "dumpsys account")
@@ -339,7 +321,6 @@ class AdbClient:
             pass
         google_on = len(google_accounts) > 0
 
-        # MDM（Device Owner / Profile Owner）確認
         mdm_on = False
         mdm_detail = None
         try:
@@ -385,7 +366,6 @@ class AdbClient:
             ],
         }
 
-    # ------------------------------------------------------------------ PC-18: 初期化
     def factory_reset(
         self,
         serial: str,
@@ -396,7 +376,6 @@ class AdbClient:
             return {"status": "FAILED", "error_code": "SIMULATED_RESET_ERROR", "note": "テスト用失敗シミュレーション"}
 
         if self.is_demo(serial) or not execute_real_reset:
-            # 安全ガード: 明示フラグがない場合は実機データ消去コマンドを打たずドライラン完了とする
             if serial in self._demo_devices:
                 self._demo_devices[serial]["has_passcode"] = False
             mode = "DEMO" if self.is_demo(serial) else "DRY_RUN"
@@ -407,13 +386,11 @@ class AdbClient:
             }
 
         try:
-            # Android 10+ Test Harness モード（USBデバッグを保持したまま初期化可能）を試行
             out = self._shell(serial, "cmd testharness enable", timeout=30)
             return {"status": "SUCCEEDED", "error_code": None, "note": f"cmd testharness enable 実行: {out[:200]}"}
         except AdbError as exc:
             return {"status": "FAILED", "error_code": "ADB_RESET_FAILED", "note": str(exc)}
 
-    # ------------------------------------------------------------------ PC-07: 自動内部検査（11項目＋セキュリティ＋FeliCa対応判別）
     def run_internal_auto_scan(
         self,
         serial: str,
@@ -514,10 +491,8 @@ class AdbClient:
                 "items": items,
             }
 
-        # --- 実機ADB検査 ---
         items: list[dict[str, Any]] = []
 
-        # 1. 改造（root化）
         build_tags = self._getprop(serial, "ro.build.tags")
         verified_boot = self._getprop(serial, "ro.boot.verifiedbootstate")
         flash_locked = self._getprop(serial, "ro.boot.flash.locked")
@@ -545,7 +520,6 @@ class AdbClient:
             }
         )
 
-        # 2. 技術適格（モデル・リージョン確認）
         region = self._getprop(serial, "ro.csc.countryiso_code") or self._getprop(serial, "ro.boot.hardware.sku")
         items.append(
             {
@@ -556,7 +530,6 @@ class AdbClient:
             }
         )
 
-        # 3. アクティベーションロック・MDM
         items.append(
             {
                 "item_code": "ACTIVATION_LOCK",
@@ -574,7 +547,6 @@ class AdbClient:
             }
         )
 
-        # 4. SIM認識・SIMロック・4G/LTE
         sim_state = self._getprop(serial, "gsm.sim.state")
         net_type = self._getprop(serial, "gsm.network.type")
         sim_lock_prop = self._getprop(serial, "ro.carrier") or self._getprop(serial, "persist.radio.simlock.status")
@@ -605,7 +577,6 @@ class AdbClient:
             }
         )
 
-        # 5. Wi-Fi / Bluetooth / 充電端子
         wifi_res, wifi_val = RESULT_UNKNOWN, "確認不可"
         try:
             wifi_dump = self._shell(serial, "dumpsys wifi | head -n 25")
@@ -626,7 +597,6 @@ class AdbClient:
             pass
         items.append({"item_code": "BLUETOOTH", "result": bt_res, "value_text": bt_val, "note": "dumpsys bluetooth_manager"})
 
-        # USB接続できている＋dumpsys battery で USB powered なら充電端子OK
         conn_res, conn_val = RESULT_PASS, "USB接続OK"
         try:
             bat_dump = self._shell(serial, "dumpsys battery")
@@ -636,10 +606,8 @@ class AdbClient:
             pass
         items.append({"item_code": "CONNECTOR", "result": conn_res, "value_text": conn_val, "note": "ADB USB通信・充電確認"})
 
-        # 6. おサイフケータイ（FeliCa）対応機種判別（スライド53）
         felica_supported = self.check_felica_support(serial)
 
-        # 7. Kotlin検査アプリの自動インストール＆実行
         companion_data = None
         if run_companion_app:
             companion_data = self.run_companion_app(serial, inspection_id, callback_url)
@@ -649,7 +617,6 @@ class AdbClient:
                 if companion_data.get("cycle_count") is not None:
                     info["cycle_count"] = companion_data["cycle_count"]
 
-        # バッテリー判定
         bat_pct = info.get("battery_pct")
         bat_cyc = info.get("cycle_count")
         if bat_pct is not None:
@@ -660,7 +627,6 @@ class AdbClient:
             bat_text = f"機種制限により最大容量取得不可" + (f"（充放電 {bat_cyc}回）" if bat_cyc is not None else "")
         items.append({"item_code": "BATTERY", "result": bat_res, "value_text": bat_text, "note": "ADB / 検査アプリ取得"})
 
-        # スピーカー・マイク（検査アプリがあれば自動判定、なければWeb動作テストで確認）
         if companion_data:
             items.append(
                 {
@@ -705,7 +671,6 @@ class AdbClient:
         }
 
     def check_felica_support(self, serial: str) -> bool:
-        """スライド53: ADBでおサイフケータイ対応機種かを判別する。"""
         if self.is_demo(serial):
             d = self._demo_devices.get(serial)
             return bool(d["has_felica"]) if d else True
@@ -727,10 +692,8 @@ class AdbClient:
         callback_url: str | None = None,
         apk_path: Path | None = None,
     ) -> dict[str, Any] | None:
-        """Kotlin検査アプリを自動インストールし、ADB reverse経由またはファイル経由で結果を取得する。"""
         apk = apk_path or DEFAULT_APK_PATH
         try:
-            # 1. APKがあれば自動インストール（なければ既にインストール済みか確認）
             if apk.is_file():
                 self._run(["install", "-r", "-g", str(apk)], serial=serial, timeout=60)
             else:
@@ -738,13 +701,11 @@ class AdbClient:
                 if COMPANION_PACKAGE not in pkgs:
                     return None
 
-            # 2. USBケーブル経由でPCのFastAPI (8000) へ通信できるよう adb reverse を設定
             try:
                 self._run(["reverse", "tcp:8000", "tcp:8000"], serial=serial, timeout=5)
             except AdbError:
                 pass
 
-            # 3. 既存の結果ファイルを消してから自動検査モードでActivity起動
             self._shell(serial, f"rm -f {COMPANION_RESULT_REMOTE_PATH}")
             cb = callback_url or f"http://127.0.0.1:8000/api/android/inspections/{inspection_id}/app-result"
             self._shell(
@@ -755,7 +716,6 @@ class AdbClient:
                 f"--ez auto_run true",
             )
 
-            # 4. 最大15秒、結果JSONの書き出しを待機して取得
             for _ in range(15):
                 time.sleep(1.0)
                 try:
@@ -769,7 +729,6 @@ class AdbClient:
         return None
 
     def disable_usb_debugging(self, serial: str) -> dict[str, Any]:
-        """スライド51: 検査後は開発者向けオプションのUSBデバッグを無効に戻す。"""
         if self.is_demo(serial):
             return {"ok": True, "message": "USBデバッグを無効化しました（デモ）"}
         try:

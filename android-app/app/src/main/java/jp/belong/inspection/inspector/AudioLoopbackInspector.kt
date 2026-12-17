@@ -23,11 +23,6 @@ data class AudioLoopbackResult(
     val microphoneDetail: String
 )
 
-/**
- * スピーカーから 1000Hz サイン波トーンを再生しながらマイクで同時録音し、
- * Goertzel アルゴリズムで 1000Hz 成分と周辺雑音の SNR を算出して
- * スピーカー・マイクの動作を自動判定する（スライド46・52のAndroid自動テスト対応）。
- */
 object AudioLoopbackInspector {
 
     private const val SAMPLE_RATE = 44100
@@ -124,7 +119,6 @@ object AudioLoopbackInspector {
             runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, prevVolume, 0) }
         }
 
-        // 先頭・末尾の過渡区間を除いた中央データで解析
         val start = recorded.size / 5
         val slice = recorded.copyOfRange(start, recorded.size - start)
         val rms = computeRms(slice)

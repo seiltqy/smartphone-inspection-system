@@ -1,7 +1,3 @@
-"""Android内部検査フロー（PC-03〜PC-09, PC-18, WP-01〜WP-05）および
-DB設計書ルール（R05, R07, R10, R11, R12, R13）の自動テスト。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -16,15 +12,14 @@ from fastapi.staticfiles import StaticFiles
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
-from app.android.adb_client import AdbClient, parse_parcel_string, round_storage_gb  # noqa: E402
-from app.android.db import AndroidInspectionDB, _split_sql_script  # noqa: E402
-from app.android.router import create_android_router  # noqa: E402
-from app.ios.ios_client import IosClient  # noqa: E402
-from app.vision.router import create_vision_router  # noqa: E402
+from app.android.adb_client import AdbClient, parse_parcel_string, round_storage_gb
+from app.android.db import AndroidInspectionDB, _split_sql_script
+from app.android.router import create_android_router
+from app.ios.ios_client import IosClient
+from app.vision.router import create_vision_router
 
 
 class SyncAsgiClient:
-    """httpx.ASGITransport を使いソケット生成なしでFastAPIを同期テストする軽量クライアント。"""
 
     def __init__(self, app: FastAPI):
         self.app = app
@@ -49,11 +44,10 @@ class SyncAsgiClient:
 
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SyncAsgiClient:
-    # 自動テストでは外部API通信を行わず OpenCV ローカル検出を決定的に検証する
     monkeypatch.setattr("app.vision.router.detect_defects_with_gemini", lambda image_path, slot_no: None)
     db = AndroidInspectionDB(db_path=tmp_path / "test_android.sqlite3")
-    adb = AdbClient(adb_path=None)  # テストでは実機ADB非依存で検証
-    ios = IosClient(exe_path="")  # テストでは実機pymobiledevice3非依存で検証
+    adb = AdbClient(adb_path=None)
+    ios = IosClient(exe_path="")
     app = FastAPI()
     app.include_router(create_android_router(db=db, adb=adb, ios=ios))
     app.include_router(create_vision_router(db=db, storage_dir=tmp_path / "photos"))
@@ -77,7 +71,6 @@ def test_adb_parsers():
 
 
 def test_full_android_inspection_flow(client: SyncAsgiClient):
-    # 1. PC-03: デモAndroid端末接続
     res = client.post(
         "/api/android/station/demo-device",
         json={"model_name": "Google Pixel 8", "capacity_gb": 128, "imei": "351234567890123"},
@@ -88,7 +81,6 @@ def test_full_android_inspection_flow(client: SyncAsgiClient):
     conn_id = conns[0]["id"]
     assert conns[0]["slot_no"] == 1
 
-    # 2. PC-04: 申込検索＆受付登録
     search = client.get("/api/android/applications/search", params={"application_no": "A0000000002"})
     assert search.status_code == 200
     apps = search.json()["applications"]
@@ -102,7 +94,6 @@ def test_full_android_inspection_flow(client: SyncAsgiClient):
     assert bundle["effective_results"]["SILENT_SWITCH"]["result"] == "NA"
     assert bundle["effective_results"]["FORCE_TOUCH"]["result"] == "NA"
 
-    # 3. PC-05: ロック確認 → 初期化して検査へ分岐
     lk = client.post(f"/api/android/inspections/{insp_id}/lock-check")
     assert lk.status_code == 200
     assert lk.json()["lock_status"]["google_account_locked"] is False
@@ -110,7 +101,6 @@ def test_full_android_inspection_flow(client: SyncAsgiClient):
     rt = client.post(f"/api/android/inspections/{insp_id}/lock-route", json={"lock_route": "RESET_AND_INSPECT"})
     assert rt.status_code == 200
 
-    # 4. PC-18: 初期化実行（R10: 失敗→再試行成功で wipe_events と整合）
     fail_rst = client.post(f"/api/android/inspections/{insp_id}/reset", json={"simulate_failure": True})
     assert fail_rst.status_code == 200
     assert fail_rst.json()["reset_job"]["status"] == "FAILED"
@@ -122,14 +112,12 @@ def test_full_android_inspection_flow(client: SyncAsgiClient):
     assert ok_rst.json()["reset_job"]["attempt_no"] == 2
     assert ok_rst.json()["reset_job"]["wipe_event_id"] is not None
 
-    # 5. PC-07: 内部検査（ADB自動11項目＋Kotlin検査アプリ連携）
     scan = client.post(f"/api/android/inspections/{insp_id}/internal-scan", json={"run_companion_app": True})
     assert scan.status_code == 200
     eff = scan.json()["bundle"]["effective_results"]
     for code in ("BATTERY", "JAILBREAK_ROOT", "WIFI", "BLUETOOTH", "SIM_RECOGNITION", "SPEAKER", "MICROPHONE", "CONNECTOR"):
         assert eff[code]["result"] == "PASS"
 
-    # 6. Kotlin検査アプリからの直接POST受信
     app_post = client.post(
         f"/api/android/inspections/{insp_id}/app-result",
         json={
@@ -146,7 +134,6 @@ def test_full_android_inspection_flow(client: SyncAsgiClient):
     assert app_post.json()["bundle"]["inspection"]["battery_pct"] == 91
     assert app_post.json()["bundle"]["inspection"]["cycle_count"] == 190
 
-    # 7. PC-08: 手動項目保存（R07: MANUAL優先）＆ Web検査セッション（R12冪等再送・衝突拒否）
     manual = client.post(
         f"/api/android/inspections/{insp_id}/manual-results",
         json={
@@ -167,32 +154,28 @@ def test_full_android_inspection_flow(client: SyncAsgiClient):
         "submission_key": "key-abc-001",
         "items": [
             {"item_code": "DISPLAY_UNIFORMITY", "result": "PASS"},
-            {"item_code": "TOUCHSCREEN", "result": "PASS"},  # R07: 手動FAILを上書きしてはいけない
+            {"item_code": "TOUCHSCREEN", "result": "PASS"},
         ],
     }
     sub1 = client.post(f"/api/android/web-sessions/{token}/submit", json=payload)
     assert sub1.status_code == 200
     assert sub1.json()["idempotent_replay"] is False
 
-    # R12: 同一キー・同一内容の確定済み再送は既存成功を返す
     sub_replay = client.post(f"/api/android/web-sessions/{token}/submit", json=payload)
     assert sub_replay.status_code == 200
     assert sub_replay.json()["idempotent_replay"] is True
 
-    # R12: 内容違いの再送は 409 拒否
     sub_conflict = client.post(
         f"/api/android/web-sessions/{token}/submit",
         json={"submission_key": "key-abc-001", "items": [{"item_code": "DISPLAY_UNIFORMITY", "result": "FAIL"}]},
     )
     assert sub_conflict.status_code == 409
 
-    # R07検証: TOUCHSCREEN は遅延WebのPASSではなく手動のFAILが優先採用されている
     latest_bundle = client.get(f"/api/android/inspections/{insp_id}").json()
     assert latest_bundle["effective_results"]["TOUCHSCREEN"]["source"] == "MANUAL"
     assert latest_bundle["effective_results"]["TOUCHSCREEN"]["result"] == "FAIL"
     assert latest_bundle["effective_results"]["DISPLAY_UNIFORMITY"]["result"] == "PASS"
 
-    # 8. PC-09: FeliCa IDm読み取り・NFCタグ送信・FeliCa消去記録
     fel = client.post(f"/api/android/inspections/{insp_id}/felica-read", json={"demo": True})
     assert fel.status_code == 200
     assert fel.json()["felica"]["idm"] == "01 2E 4C 5A 8B 3F 10 22"
@@ -211,7 +194,6 @@ def test_full_android_inspection_flow(client: SyncAsgiClient):
 
 
 def test_r11_unlock_request_without_application(client: SyncAsgiClient):
-    """R11: 申込なしの端末は解除依頼のDRAFTのみ許可され、SENTは拒否される。"""
     conn_id = client.post(
         "/api/android/station/demo-device",
         json={"model_name": "Galaxy S23", "has_google_lock": True},
@@ -222,7 +204,6 @@ def test_r11_unlock_request_without_application(client: SyncAsgiClient):
         json={"connection_id": conn_id, "application_id": None},
     ).json()["inspection"]["id"]
 
-    # 下書き（DRAFT）はOK
     draft = client.post(
         f"/api/android/inspections/{insp_id}/unlock-requests",
         json={"request_text": "Googleアカウント解除をお願いします", "status": "DRAFT"},
@@ -230,7 +211,6 @@ def test_r11_unlock_request_without_application(client: SyncAsgiClient):
     assert draft.status_code == 200
     assert draft.json()["unlock_request"]["status"] == "DRAFT"
 
-    # 送信済み（SENT）は申込なしのため拒否（R11）
     sent_fail = client.post(
         f"/api/android/inspections/{insp_id}/unlock-requests",
         json={"request_text": "解除お願いします", "status": "SENT", "channel": "EMAIL"},
@@ -240,15 +220,12 @@ def test_r11_unlock_request_without_application(client: SyncAsgiClient):
 
 
 def test_frontend_ui_pages_served(client: SyncAsgiClient):
-    """PC検査画面および端末側Web検査画面（WP-01〜WP-05）が配信されることを確認。"""
     for url in ("/pc/index.html", "/pc/styles.css", "/pc/app.js", "/web-test/index.html", "/web-test/nfc.html"):
         res = client.get(url)
         assert res.status_code == 200, f"Failed to load {url}"
 
 
 def test_full_ios_inspection_flow(client: SyncAsgiClient):
-    """諏訪さんのiPhone検査コード（pymobiledevice3）統合フローを検証する。"""
-    # 1. PC-03: デモiPhone端末接続
     res = client.post(
         "/api/android/station/demo-ios-device",
         json={"model_name": "iPhone 13", "capacity_gb": 128, "imei": "356789012345678"},
@@ -259,7 +236,6 @@ def test_full_ios_inspection_flow(client: SyncAsgiClient):
     assert conns[0]["os_type"] == "ios"
     conn_id = conns[0]["id"]
 
-    # 2. PC-04: iPhone用サンプル申込検索＆受付登録
     search = client.get("/api/android/applications/search", params={"application_no": "A0000000001"})
     assert search.status_code == 200
     app_id = search.json()["applications"][0]["id"]
@@ -271,18 +247,15 @@ def test_full_ios_inspection_flow(client: SyncAsgiClient):
     insp_id = bundle["inspection"]["id"]
     assert bundle["effective_results"]["FELICA"]["result"] == "NA"
 
-    # 3. PC-05: iPhoneロック確認（パスコード・MDM/監視）
     lk = client.post(f"/api/android/inspections/{insp_id}/lock-check")
     assert lk.status_code == 200
     assert lk.json()["lock_status"]["os_type"] == "ios"
     assert lk.json()["lock_status"]["mdm_enrolled"] is False
 
-    # 4. PC-18: 初期化
     rst = client.post(f"/api/android/inspections/{insp_id}/reset", json={"execute_real_reset": False})
     assert rst.status_code == 200
     assert rst.json()["reset_job"]["status"] == "SUCCEEDED"
 
-    # 5. PC-07: iPhone内部検査（pymobiledevice3 自動6項目＋MDM）
     scan = client.post(f"/api/android/inspections/{insp_id}/internal-scan", json={"run_companion_app": False})
     assert scan.status_code == 200
     assert scan.json()["scan"]["os_type"] == "ios"
@@ -295,14 +268,12 @@ def test_full_ios_inspection_flow(client: SyncAsgiClient):
     assert eff["SPEAKER"]["result"] == "UNKNOWN"
     assert eff["MICROPHONE"]["result"] == "UNKNOWN"
 
-    # 6. PC-09: iPhoneはFeliCa非対応(NA)＆NFCタグで代用
     fel = client.post(f"/api/android/inspections/{insp_id}/felica-read", json={"demo": True})
     assert fel.status_code == 200
     assert fel.json()["bundle"]["effective_results"]["FELICA"]["result"] == "NA"
 
 
 def test_mariadb_schema_file_and_splitter():
-    """XAMPP用の11テーブルのDDLを正しく分割できることを確認。"""
     schema = REPO_ROOT / "db" / "mysql" / "schema.sql"
     statements = _split_sql_script(schema.read_text(encoding="utf-8"))
     create_tables = [s for s in statements if s.upper().startswith("CREATE TABLE")]
@@ -314,7 +285,6 @@ def test_mariadb_schema_file_and_splitter():
 
 
 def test_demo_vision_isolated(client: SyncAsgiClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """デモの模擬iPhoneと撮影画像を通常の検査から分離する。"""
     db = AndroidInspectionDB(tmp_path / "demo.sqlite3")
     client.app.include_router(create_android_router(db=db, demo=True), prefix="/demo")
     client.app.include_router(
@@ -343,7 +313,6 @@ def test_demo_vision_isolated(client: SyncAsgiClient, tmp_path: Path, monkeypatc
 
 
 def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
-    """外観検査（PC-10 / PC-21）：12枚撮影・暗さブレ検出・R06撮り直し・傷検出・等級確定理由必須を検証。"""
     conn_id = client.post(
         "/api/android/station/demo-device",
         json={"model_name": "Google Pixel 8", "capacity_gb": 128},
@@ -353,7 +322,6 @@ def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
         json={"connection_id": conn_id, "application_id": None},
     ).json()["inspection"]["id"]
 
-    # 1. デモ12枚撮影（grade_bシナリオ：スロット7が暗いブレ写真 RETAKE_NEEDED、スロット2に傷・へこみ）
     cap = client.post(f"/api/vision/inspections/{insp_id}/demo-capture", json={"scenario": "grade_b"})
     assert cap.status_code == 200
     assert cap.json()["engines_used"] == ["opencv-local"]
@@ -368,7 +336,6 @@ def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
     assert len(ap["slots_detail"]["2"]["photo"]["defects"]) >= 1
     assert ap["ai_grade"] in ("A", "B", "C")
 
-    # 2. 元画像と傷強調画像の両方が配信される（PC-21対応）
     photo_id = ap["slots_detail"]["2"]["photo"]["id"]
     img_res = client.get(f"/api/vision/photos/{photo_id}/image")
     assert img_res.status_code == 200
@@ -377,7 +344,6 @@ def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
     assert enh_res.status_code == 200
     assert enh_res.headers["content-type"] == "image/jpeg"
 
-    # 3. R06: スロット7を撮り直し（attempt_no=2、ACCEPTEDへ昇格し12枚全採用になる）
     retake = client.post(
         f"/api/vision/inspections/{insp_id}/demo-capture",
         json={"scenario": "retake_clean", "slot_no": 7},
@@ -388,7 +354,6 @@ def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
     assert ap2["slots_detail"]["7"]["photo"]["quality_status"] == "ACCEPTED"
     assert ap2["accepted_count"] == 12
 
-    # 4. E005制約: AI等級から別等級へ変更する際に理由なしは400拒否
     ai_grade = ap2["ai_grade"]
     diff_grade = "A" if ai_grade != "A" else "B"
     bad_confirm = client.post(
@@ -398,7 +363,6 @@ def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
     assert bad_confirm.status_code == 400
     assert bad_confirm.json()["detail"]["code"] == "R_GRADE_REASON_REQUIRED"
 
-    # 理由ありなら確定成功
     ok_confirm = client.post(
         f"/api/vision/inspections/{insp_id}/confirm-grade",
         json={"verified_grade": diff_grade, "grade_reason": "目視確認により軽微と判断"},
@@ -409,7 +373,6 @@ def test_appearance_vision_flow_and_r06(client: SyncAsgiClient):
 
 
 def test_decision_and_inventory_registration_rules(client: SyncAsgiClient):
-    """PC-11 / PC-12: 未確認ブロック・R08価格/販売等級必須・R09在庫/履歴同時登録・R07確定後保護を検証。"""
     conn_id = client.post(
         "/api/android/station/demo-device",
         json={"model_name": "Google Pixel 8", "capacity_gb": 128, "imei": "351234567890123"},
@@ -419,7 +382,6 @@ def test_decision_and_inventory_registration_rules(client: SyncAsgiClient):
         json={"connection_id": conn_id, "application_id": 1},
     ).json()["inspection"]["id"]
 
-    # 未確認項目が残っている状態では can_register=False で在庫登録拒否
     dec0 = client.get(f"/api/android/inspections/{insp_id}/decision-summary").json()
     assert dec0["can_register"] is False
     assert len(dec0["unconfirmed_items"]) > 0
@@ -436,7 +398,6 @@ def test_decision_and_inventory_registration_rules(client: SyncAsgiClient):
     assert blocked.status_code == 400
     assert blocked.json()["detail"]["code"] == "UNCONFIRMED_ITEMS"
 
-    # 全工程の必須確認項目を完了させる（内部検査＋Web検査＋手動＋FeliCa＋NFC＋外観確定）
     client.post(f"/api/android/inspections/{insp_id}/internal-scan", json={"run_companion_app": True})
     ws_tok = client.post(
         f"/api/android/inspections/{insp_id}/web-sessions", json={"purpose": "DEVICE_TEST"}
@@ -485,7 +446,6 @@ def test_decision_and_inventory_registration_rules(client: SyncAsgiClient):
     assert dec1["unconfirmed_items"] == []
     assert dec1["three_star_status"] == "PENDING"
 
-    # R08: 在庫登録（販売等級B、外観等級Aとは別保存、three_star_status=PENDING、初回履歴old=NULL/new=INSPECTED）
     reg = client.post(
         f"/api/android/inspections/{insp_id}/register-inventory",
         json={
@@ -507,7 +467,6 @@ def test_decision_and_inventory_registration_rules(client: SyncAsgiClient):
     assert events[0]["old_status"] is None
     assert events[0]["new_status"] == "INSPECTED"
 
-    # R07: 在庫採用後の検査結果は変更できない（409保護）
     post_edit = client.post(
         f"/api/android/inspections/{insp_id}/manual-results",
         json={"items": [{"item_code": "POWER_BUTTON", "result": "FAIL"}]},
@@ -517,7 +476,6 @@ def test_decision_and_inventory_registration_rules(client: SyncAsgiClient):
 
 
 def test_web_session_public_url_and_https_tunnel_headers(client: SyncAsgiClient, monkeypatch: pytest.MonkeyPatch):
-    """大学Wi-Fi等のHTTPSトンネル経由でPC-08/PC-09のQR URLとログインOrigin検証が機能することを検証。"""
     conn_id = client.post(
         "/api/android/station/demo-device",
         json={"model_name": "Google Pixel 8", "capacity_gb": 128},
@@ -527,7 +485,6 @@ def test_web_session_public_url_and_https_tunnel_headers(client: SyncAsgiClient,
         json={"connection_id": conn_id, "application_id": None},
     ).json()["inspection"]["id"]
 
-    # 1. X-Forwarded-Proto / X-Forwarded-Host から HTTPS トンネルURLを自動反映
     res_fwd = client.post(
         f"/api/android/inspections/{insp_id}/web-sessions",
         json={"purpose": "DEVICE_TEST", "ttl_minutes": 15},
@@ -541,7 +498,6 @@ def test_web_session_public_url_and_https_tunnel_headers(client: SyncAsgiClient,
     assert body_fwd["url"].startswith("https://demo-tunnel.trycloudflare.com/web-test/index.html?token=")
     assert body_fwd["seller_url"] == "https://demo-tunnel.trycloudflare.com/seller/"
 
-    # 2. PUBLIC_BASE_URL 環境変数が最優先される
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://univ-demo.devtunnels.ms/")
     res_env = client.post(
         f"/api/android/inspections/{insp_id}/web-sessions",
@@ -552,7 +508,6 @@ def test_web_session_public_url_and_https_tunnel_headers(client: SyncAsgiClient,
     assert body_env["url"].startswith("https://univ-demo.devtunnels.ms/web-test/nfc.html?token=")
     assert body_env["seller_url"] == "https://univ-demo.devtunnels.ms/seller/"
 
-    # 3. HTTPSトンネル経由のログインも _same_origin で403にならない
     login_res = client.post(
         "/api/android/users/login",
         json={"email": "jiro@example.com", "password": "demo-admin-password"},

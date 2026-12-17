@@ -1,8 +1,3 @@
-/**
- * 中古スマホ検品システム PC側フロントエンド（Android内部検査：PC-03〜PC-09, PC-18）
- * バックエンド FastAPI (`/api/android/*`) とリアルタイムに連携して動作する。
- */
-
 const API = "/api/android";
 const VISION_API = "/api/vision";
 
@@ -12,12 +7,12 @@ const state = {
   staffId: 1,
   connections: [],
   selectedConnection: null,
-  bundle: null, // { inspection, received_device, application, effective_results, reset_jobs, wipe_events, ... }
+  bundle: null,
   webSession: null,
   nfcSession: null,
   pollTimer: null,
   appearance: null,
-  selectedSlotNo: 2, // 資料PC-10見本通り既定は「前面（横からの光）」
+  selectedSlotNo: 2,
   showDefectBoxes: true,
   showEnhancedImage: false,
   decision: null,
@@ -89,7 +84,6 @@ const WEB_RESULT_ITEMS = [
   { code: "NFC_TAG", label: "NFCタグ" },
 ];
 
-// ------------------------------------------------------------------ HTTP helper
 async function apiFetch(path, options = {}) {
   const res = await fetch(`${state.demo ? "/demo" : ""}${API}${path}`, {
     credentials: state.demo ? "omit" : "same-origin",
@@ -132,7 +126,6 @@ function escapeHtml(s) {
     .replaceAll('"', "&quot;");
 }
 
-// ------------------------------------------------------------------ 画面遷移
 function showScreen(screenId, scan = false) {
   clearAlert();
   if (state.pollTimer) {
@@ -147,7 +140,6 @@ function showScreen(screenId, scan = false) {
   if (target) target.classList.remove("hidden");
   document.getElementById("screen-badge").textContent = screenId;
 
-  // ステッパー表示更新
   const stepper = document.getElementById("stepper-bar");
   const navId = {
     "PC-02": "nav-home", "PC-13": "nav-inventory", "PC-15": "nav-work-time",
@@ -203,7 +195,6 @@ function showScreen(screenId, scan = false) {
 
 window.showScreen = showScreen;
 
-// PC-02: ホーム
 const homeDate = new Intl.DateTimeFormat("ja-JP", {
   year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Tokyo",
 });
@@ -212,7 +203,7 @@ let homeRequest;
 function downloadCsv(filename, rows) {
   function field(value) {
     let text = String(value ?? "");
-    // 表計算ソフトで入力値が数式として実行されるのを防ぐ。
+
     if (/^\s*[=+@-]/.test(text)) text = "'" + text;
     return '"' + text.replaceAll('"', '""') + '"';
   }
@@ -260,7 +251,6 @@ async function loadHome() {
   }
 }
 
-// ------------------------------------------------------------------ PC-03: 検査台
 async function loadStationDevices(scan = true) {
   try {
     const data = await apiFetch(`/station/devices?scan=${scan}`);
@@ -352,7 +342,6 @@ window.removeConnection = async function (connectionId) {
   }
 };
 
-// ------------------------------------------------------------------ PC-04: 受付
 function renderReceptionScreen() {
   const c = state.selectedConnection;
   if (!c) {
@@ -420,7 +409,6 @@ window.confirmReception = async function (applicationId) {
   }
 };
 
-// ------------------------------------------------------------------ PC-05: ロック確認
 async function loadLockCheck() {
   if (!state.bundle?.inspection) return;
   const tbody = document.getElementById("lock-table-body");
@@ -466,7 +454,6 @@ async function chooseLockRoute(route) {
   }
 }
 
-// ------------------------------------------------------------------ PC-06: 解除依頼と保留
 function renderUnlockRequestScreen() {
   if (!state.bundle?.inspection) return;
   const insp = state.bundle.inspection;
@@ -510,7 +497,6 @@ async function submitUnlockRequest(status) {
   }
 }
 
-// ------------------------------------------------------------------ PC-18: 初期化
 function renderResetScreen() {
   if (!state.bundle) return;
   const jobs = state.bundle.reset_jobs || [];
@@ -581,7 +567,6 @@ async function runReset({ executeRealReset = false, simulateFailure = false } = 
   }
 }
 
-// ------------------------------------------------------------------ PC-07: 内部検査
 function renderInternalScreen() {
   if (!state.bundle?.inspection) return;
   const insp = state.bundle.inspection;
@@ -675,7 +660,6 @@ async function runInternalScan() {
   }
 }
 
-// ------------------------------------------------------------------ PC-08: 動作テスト
 async function initFunctionTestScreen() {
   if (!state.bundle?.inspection) return;
   renderManualItemsTable();
@@ -826,7 +810,6 @@ async function saveManualResultsAndNext() {
   }
 }
 
-// ------------------------------------------------------------------ PC-09: NFC・FeliCa
 async function initNfcFelicaScreen() {
   if (!state.bundle?.inspection) return;
   renderNfcFelicaStatus();
@@ -914,11 +897,10 @@ async function refreshInspectionBundle() {
     if (state.currentScreen === "PC-08") renderWebResultsTable();
     if (state.currentScreen === "PC-09") renderNfcFelicaStatus();
   } catch (_) {
-    // ポーリング失敗時は静かに無視
+
   }
 }
 
-// ------------------------------------------------------------------ イベント配線
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("nav-home").addEventListener("click", () => showScreen("PC-02"));
   document.getElementById("nav-inventory").addEventListener("click", () => showScreen("PC-13"));
@@ -932,7 +914,6 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // PC-03
   document.getElementById("btn-scan-usb").addEventListener("click", () => loadStationDevices(true));
   document.getElementById("btn-add-demo-ok").addEventListener("click", async () => {
     await apiFetch("/station/demo-device", {
@@ -988,7 +969,6 @@ document.addEventListener("DOMContentLoaded", () => {
     await loadStationDevices(false);
   });
 
-  // PC-04
   document.getElementById("btn-search-app-no").addEventListener("click", () => {
     searchApplications({ applicationNo: document.getElementById("input-app-no").value.trim() });
   });
@@ -999,17 +979,14 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-search-all-apps").addEventListener("click", () => searchApplications({}));
   document.getElementById("btn-receive-without-app").addEventListener("click", () => confirmReception(null));
 
-  // PC-05
   document.getElementById("btn-recheck-lock").addEventListener("click", loadLockCheck);
   document.getElementById("btn-route-reset").addEventListener("click", () => chooseLockRoute("RESET_AND_INSPECT"));
   document.getElementById("btn-route-unlock").addEventListener("click", () => chooseLockRoute("UNLOCK_REQUEST"));
   document.getElementById("btn-route-defective").addEventListener("click", () => chooseLockRoute("DEFECTIVE"));
 
-  // PC-06
   document.getElementById("btn-ul-save-draft").addEventListener("click", () => submitUnlockRequest("DRAFT"));
   document.getElementById("btn-ul-mark-sent").addEventListener("click", () => submitUnlockRequest("SENT"));
 
-  // PC-18
   document.getElementById("btn-run-reset-safe").addEventListener("click", () => runReset({ executeRealReset: false }));
   document.getElementById("btn-run-reset-real").addEventListener("click", () => runReset({ executeRealReset: true }));
   document.getElementById("btn-run-reset-fail-sim").addEventListener("click", () => runReset({ simulateFailure: true }));
@@ -1019,11 +996,9 @@ document.addEventListener("DOMContentLoaded", () => {
     runInternalScan();
   });
 
-  // PC-07
   document.getElementById("btn-run-internal-scan").addEventListener("click", runInternalScan);
   document.getElementById("btn-goto-function-test").addEventListener("click", () => showScreen("PC-08"));
 
-  // PC-08
   document.getElementById("btn-issue-web-session").addEventListener("click", () => issueWebSession("DEVICE_TEST"));
   document.getElementById("btn-apply-public-url")?.addEventListener("click", () => {
     const raw = (document.getElementById("input-public-base-url")?.value || "").trim().replace(/\/+$/, "");
@@ -1052,7 +1027,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-refresh-web-results").addEventListener("click", refreshInspectionBundle);
   document.getElementById("btn-save-manual-next").addEventListener("click", saveManualResultsAndNext);
 
-  // PC-09
   document.getElementById("btn-read-felica-real").addEventListener("click", () => readFelica(false));
   document.getElementById("btn-read-felica-demo").addEventListener("click", () => readFelica(true));
   document.getElementById("btn-issue-nfc-session").addEventListener("click", () => issueWebSession("NFC"));
@@ -1061,7 +1035,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-disable-usb-debug").addEventListener("click", disableUsbDebug);
   document.getElementById("btn-finish-android-flow").addEventListener("click", () => showScreen("PC-10"));
 
-  // PC-10 外観検査
   document.getElementById("btn-vision-upload").addEventListener("click", () => {
     document.getElementById("vision-file-input").click();
   });
@@ -1081,7 +1054,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-vision-toggle-enhanced").addEventListener("click", toggleEnhancedImage);
   document.getElementById("btn-open-pc21").addEventListener("click", () => showScreen("PC-21"));
 
-  // PC-21 外観写真拡大
   document.getElementById("pc21-face-select").addEventListener("change", syncSlotFromPc21Select);
   document.getElementById("pc21-light-select").addEventListener("change", syncSlotFromPc21Select);
   document.getElementById("btn-pc21-prev").addEventListener("click", () => {
@@ -1095,7 +1067,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-pc21-toggle-boxes").addEventListener("click", toggleDefectBoxes);
   document.getElementById("btn-pc21-toggle-enhanced").addEventListener("click", toggleEnhancedImage);
 
-  // PC-11 総合判定・在庫登録
   document.getElementById("dec-carrier-result").addEventListener("change", () => {
     const val = document.getElementById("dec-carrier-result").value;
     document.getElementById("dec-restriction").textContent = `${val}（右で入力）`;
@@ -1106,7 +1077,6 @@ document.addEventListener("DOMContentLoaded", () => {
   showLogin();
 });
 
-// ------------------------------------------------------------------ PC-10 / PC-21: 外観検査
 const VISION_FACES = ["前面", "背面", "上", "下", "左", "右"];
 const DEFECT_JP = { SCRATCH: "傷", DENT: "へこみ", CRACK: "割れ" };
 
@@ -1144,7 +1114,6 @@ function renderAppearanceScreen() {
 
   document.getElementById("vision-capture-title").textContent = `撮影（12枚中 ${ap.captured_count}枚／採用 ${ap.accepted_count}枚）`;
 
-  // 2行（上からの光・横からの光）× 6列（前面〜右）のマトリクスを描画（資料PC-10準拠）
   const matrix = document.getElementById("vision-slot-matrix");
   let html = `<div></div>` + VISION_FACES.map((f) => `<div class="slot-col-head">${f}</div>`).join("");
 
@@ -1168,7 +1137,7 @@ function renderAppearanceScreen() {
         const dCount = (photo.defects || []).length;
         const dot = dCount > 0 ? `<span class="slot-defect-dot">${dCount}</span>` : "";
         inner = `<img src="${photo.image_url}&_t=${photo.id}" alt="slot ${slotNo}" />${dot}`;
-        // image_urlにはまだクエリがないので ?t= にする
+
         inner = `<img src="${photo.image_url}?t=${photo.id}" alt="slot ${slotNo}" />${dot}`;
       }
       html += `<div class="${cls}" onclick="selectVisionSlot(${slotNo})" title="${escapeHtml(slotObj?.display_name || "")}">${inner}</div>`;
@@ -1176,7 +1145,6 @@ function renderAppearanceScreen() {
   }
   matrix.innerHTML = html;
 
-  // 自動判定サマリー
   document.getElementById("vision-ai-grade").textContent = ap.ai_grade || "-";
   const dc = ap.defect_counts || { SCRATCH: 0, DENT: 0, CRACK: 0 };
   document.getElementById("vision-defect-summary").textContent =
@@ -1402,7 +1370,6 @@ function syncSlotFromPc21Select() {
   renderPc21Screen();
 }
 
-// ------------------------------------------------------------------ PC-11 / PC-12: 総合判定・在庫登録
 const SCREEN_RETURN_LABELS = {
   "PC-07": "内部検査に戻る",
   "PC-08": "動作テストに戻る",
@@ -1466,7 +1433,6 @@ function renderDecisionScreen() {
     sellEl.value = String(Math.round((d.suggested_buy_yen * 1.45) / 100) * 100);
   }
 
-  // 未確認警告枠（資料PC-11点線ボックス）
   const warnBox = document.getElementById("dec-unconfirmed-box");
   const regBtn = document.getElementById("btn-register-inventory");
   if (unconfirmed.length > 0) {

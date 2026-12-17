@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Android実機のADB読み取り・ロック確認・自動検査を手元で単体確認するCLIツール。
-
-使い方:
-  python scripts/android_adb_cli.py          # USB接続中のAndroid実機をスキャン
-  python scripts/android_adb_cli.py --demo   # 実機なしでデモ端末のデータを確認
-"""
 
 from __future__ import annotations
 
@@ -16,7 +10,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
-from app.android.adb_client import AdbClient  # noqa: E402
+from app.android.adb_client import AdbClient
 
 
 def main() -> None:

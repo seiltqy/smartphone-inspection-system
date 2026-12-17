@@ -18,9 +18,6 @@ data class DeviceBasicInfo(
     val extraItems: List<ExtraCheckItem>
 )
 
-/**
- * Android端末の基本情報・おサイフケータイ対応・搭載センサー類を収集する。
- */
 object DeviceInfoInspector {
 
     private val STORAGE_TIERS = listOf(16, 32, 64, 128, 256, 512, 1024, 2048)

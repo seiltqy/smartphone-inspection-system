@@ -1,5 +1,5 @@
 :root {
-  /* スライド資料（PC画面と完全統一）のカラーパレット */
+
   --bg: #f5f7fa;
   --card: #ffffff;
   --surface-sub: #eef3f8;
@@ -219,7 +219,6 @@ body {
   border-color: var(--ng-border);
 }
 
-/* WP-02 単色色むらオーバーレイ */
 .color-bar {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -259,7 +258,6 @@ body {
   font-weight: 600;
 }
 
-/* WP-02 画面全体フルスクリーンタッチ検査オーバーレイ */
 .fullscreen-touch {
   position: fixed;
   inset: 0;
@@ -291,7 +289,6 @@ body {
   background: #2e7d32;
 }
 
-/* 中央の情報HUDは pointer-events: none にして真下のマスも問題なくなぞれるようにする */
 .touch-hud {
   position: fixed;
   top: 50%;
@@ -331,7 +328,6 @@ body {
   cursor: pointer;
 }
 
-/* WP-03 カメラプレビュー・音声スペクトル */
 video#camera-video {
   width: 100%;
   border-radius: 6px;

@@ -1,5 +1,3 @@
-"""Android検査の永続化。XAMPPは11テーブル版、開発用SQLiteは従来形式を使う。"""
-
 from __future__ import annotations
 
 import hashlib
@@ -50,7 +48,6 @@ RESTRICTION_LABELS = {
 
 
 def utc_now_iso() -> str:
-    """UTCのISO-8601文字列を返す（DB設計書の全TIMESTAMPはUTC）。"""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
@@ -59,7 +56,6 @@ def sha256_hex(text: str) -> str:
 
 
 def configured_env_value(key_name: str) -> str | None:
-    """環境変数、またはリポジトリ直下の.envから指定キーの値を取得する。"""
     environment_value = os.environ.get(key_name)
     if environment_value:
         return environment_value
@@ -76,7 +72,6 @@ def configured_env_value(key_name: str) -> str | None:
 
 
 def configured_database_url() -> str | None:
-    """環境変数、またはリポジトリ直下の.envからDATABASE_URLを取得する。"""
     return configured_env_value("DATABASE_URL")
 
 
@@ -379,7 +374,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_reset_jobs_active_device
 
 
 class DomainRuleError(Exception):
-    """DB設計書の制約・業務ルール（R01〜R14）違反を表す例外。"""
 
     def __init__(self, code: str, message: str, status_code: int = 400):
         super().__init__(message)
@@ -389,7 +383,6 @@ class DomainRuleError(Exception):
 
 
 def _split_sql_script(script: str) -> list[str]:
-    """単純なDDLファイルをMySQLへ順番に渡せる文へ分割する。"""
     without_comments = "\n".join(
         line for line in script.splitlines() if not line.lstrip().startswith("--")
     )
@@ -397,7 +390,6 @@ def _split_sql_script(script: str) -> list[str]:
 
 
 def _mysql_parameter(value: Any) -> Any:
-    """UTC ISO文字列をMySQL DATETIMEへ渡せるdatetimeへ変換する。"""
     if isinstance(value, str) and re.fullmatch(
         r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z", value
     ):
@@ -406,7 +398,6 @@ def _mysql_parameter(value: Any) -> Any:
 
 
 def _portable_row(row: dict[str, Any]) -> dict[str, Any]:
-    """MySQLのDATETIMEを既存SQLite経路と同じUTC ISO文字列にそろえる。"""
     result: dict[str, Any] = {}
     for key, value in row.items():
         if isinstance(value, datetime):
@@ -420,7 +411,6 @@ def _portable_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 class _BufferedResult:
-    """sqlite3.Cursor互換の最小限の結果オブジェクト。"""
 
     def __init__(
         self,
@@ -450,7 +440,6 @@ class _BufferedResult:
 
 
 class _MySQLConnection:
-    """既存のqmark SQLをXAMPP MariaDBへ橋渡しする薄いDB-APIアダプター。"""
 
     def __init__(self, database_url: str) -> None:
         try:
@@ -507,7 +496,6 @@ class _MySQLConnection:
 
 
 class AndroidInspectionDB:
-    """Android内部検査フローのDB操作を提供するリポジトリクラス。"""
 
     def __init__(self, db_path: str | Path | None = None):
         self.database_url = None if db_path is not None else configured_database_url()
@@ -519,7 +507,6 @@ class AndroidInspectionDB:
         else:
             self.db_path = Path(db_path) if db_path else Path(env_path or DEFAULT_DB_PATH)
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        # Keep response field names stable for the PC and Android clients.
         if self.database_url:
             self.inspections_read = """(SELECT i.*, i.case_id AS device_id, c.received_by AS inspector_id
                                         FROM inspections i JOIN device_cases c ON c.id=i.case_id)"""
@@ -570,7 +557,6 @@ class AndroidInspectionDB:
     def init_db(self) -> None:
         with self.connect() as conn:
             if self.database_url:
-                # 旧DBに異なる世代の表を混在させない。
                 conn.execute("SELECT case_id FROM inspections LIMIT 0")
                 conn.execute("SELECT case_status FROM device_cases LIMIT 0")
             else:
@@ -578,7 +564,6 @@ class AndroidInspectionDB:
                 self._seed_defaults(conn)
 
     def _seed_defaults(self, conn: Any) -> None:
-        """開発・画面確認用の初期データ（画面レイアウト資料の文教太郎・サンプル申込）を初回のみ作成。"""
         row = conn.execute("SELECT COUNT(*) AS cnt FROM accounts").fetchone()
         if row and row["cnt"] > 0:
             return
@@ -592,7 +577,6 @@ class AndroidInspectionDB:
             """,
             (sha256_hex("demo-inspector-password"), now, sha256_hex("demo-admin-password"), now),
         )
-        # 資料PC-04に準拠したサンプル仮査定・買取申込（Android / iPhone両対応）
         conn.execute(
             """
             INSERT INTO pre_appraisals (id, model_name, capacity_gb, color, grade, amount_yen, assessed_at)
@@ -655,7 +639,6 @@ class AndroidInspectionDB:
         stage_code: str,
     ) -> None:
         now = utc_now_iso()
-        # 未完了の直前工程を終了させる
         if self.database_url:
             conn.execute("UPDATE work_events SET finished_at=? WHERE case_id=? AND event_type='STAGE' AND finished_at IS NULL", (now, device_id))
             conn.execute("""INSERT INTO work_events (event_type,inspection_id,case_id,stage_code,started_at,finished_at)
@@ -678,7 +661,6 @@ class AndroidInspectionDB:
         )
 
     def _assert_inspection_editable(self, conn: Any, inspection_id: int) -> Any:
-        """R07: 在庫で採用済みの検査結果は変更禁止。"""
         insp = conn.execute(f"SELECT * FROM {self.inspections_read} AS inspections WHERE id = ?", (inspection_id,)).fetchone()
         if not insp:
             raise DomainRuleError("NOT_FOUND", f"検査ID {inspection_id} が見つかりません。", 404)
@@ -694,13 +676,11 @@ class AndroidInspectionDB:
             )
         return insp
 
-    # ------------------------------------------------------------------ PC-03: 検査台接続 (E015)
     def sync_station_connections(
         self,
         detected_devices: list[dict[str, Any]],
         station_code: str = "STATION-01",
     ) -> list[dict[str, Any]]:
-        """ADB検出端末を E015 station_connections と同期し、アクティブな一覧を返す。"""
         now = utc_now_iso()
         with self.connect() as conn:
             active_rows = conn.execute(
@@ -716,7 +696,6 @@ class AndroidInspectionDB:
             used_slots = {r["slot_no"] for r in active_rows}
             detected_serials = {d["serial_number"] for d in detected_devices if d.get("serial_number")}
 
-            # 切断された実機端末（DEMO- で始まらないもの）を切断扱いへ
             for row in active_rows:
                 sn = row["serial_number"] or ""
                 if sn and not sn.startswith("DEMO-") and sn not in detected_serials:
@@ -726,7 +705,6 @@ class AndroidInspectionDB:
                     )
                     used_slots.discard(row["slot_no"])
 
-            # 新規・既存接続端末を更新
             for dev in detected_devices:
                 sn = dev["serial_number"]
                 if sn in by_serial:
@@ -777,12 +755,10 @@ class AndroidInspectionDB:
             return [dict(r) for r in rows]
 
     def work_time(self, start: date, end: date, staff_id: int | None = None, stage: str = "") -> dict[str, Any]:
-        """PC-15。開始日の日本時間で抽出し、終了済みの工程だけを集計する。"""
         jst = timezone(timedelta(hours=9))
         bounds = [datetime(day.year, day.month, day.day, tzinfo=jst).astimezone(timezone.utc)
                   for day in (start, end + timedelta(days=1))]
         params = [bound.strftime("%Y-%m-%dT%H:%M:%S.%fZ") for bound in bounds]
-        # 11テーブル版には工程別の担当者列がないため、案件の受付担当者を参照する。
         if self.database_url:
             source = "work_events w JOIN device_cases c ON c.id=w.case_id"
             staff = "c.received_by"
@@ -832,7 +808,6 @@ class AndroidInspectionDB:
                 "summary": summary, "records": records}
 
     def _inventory_join(self) -> str:
-        """在庫で採用した照会と同じ案件の検査だけを表示する。"""
         if self.database_url:
             return """
                 LEFT JOIN inspection_results r ON r.id=v.restriction_check_id AND r.record_kind='RESTRICTION'
@@ -842,7 +817,6 @@ class AndroidInspectionDB:
             LEFT JOIN inspections i ON i.id=v.inspection_id AND i.device_id=v.device_id"""
 
     def search_inventory(self, keyword: str, model: str, status: str, grade: str, restriction: str) -> dict[str, Any]:
-        """PC-13。検索には元のIMEIを使い、応答では先頭2桁と末尾1桁だけを表示する。"""
         join = self._inventory_join()
         conditions = []
         params = []
@@ -886,7 +860,6 @@ class AndroidInspectionDB:
         return {"items": items, "models": [r["model_name"] for r in models]}
 
     def home_summary(self) -> dict[str, Any]:
-        """PC-02。検査台数は案件単位、本日は日本時間で集計する。"""
         jst = timezone(timedelta(hours=9))
         midnight = datetime.now(jst).replace(hour=0, minute=0, second=0, microsecond=0)
         bounds = tuple(day.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -939,7 +912,6 @@ class AndroidInspectionDB:
                 (utc_now_iso(), connection_id),
             )
 
-    # ------------------------------------------------------------------ PC-04: 申込検索・受付 (E003, E004, E005)
     def search_applications(
         self,
         application_no: str | None = None,
@@ -990,7 +962,6 @@ class AndroidInspectionDB:
         application_id: int | None = None,
         device_info: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """PC-04: 受付登録（E004 received_devices + E005 inspections + E012 stage_runs + E015更新）。"""
         now = utc_now_iso()
         with self.connect() as conn:
             sc = conn.execute(f"SELECT * FROM {self.station_read} AS station_connections WHERE id = ?", (connection_id,)).fetchone()
@@ -1052,7 +1023,6 @@ class AndroidInspectionDB:
                 )
             inspection_id = int(cur_insp.lastrowid)
 
-            # OSごとの対象外項目を初期記録（Android: サイレントスイッチ/3Dタッチ、iPhone: FeliCaはNFCで代用）
             os_type = str(info.get("os_type") or "").lower()
             is_ios = (
                 os_type == "ios"
@@ -1094,7 +1064,6 @@ class AndroidInspectionDB:
             return self._get_inspection_bundle(conn, inspection_id)
 
     def link_application_to_device(self, device_id: int, application_id: int, staff_id: int = 1) -> dict[str, Any]:
-        """R11: 申込なしで受け付けた端末に後から申込をひも付ける。"""
         with self.connect() as conn:
             rd = conn.execute(f"SELECT * FROM {self.devices_read} AS received_devices WHERE id = ?", (device_id,)).fetchone()
             if not rd:
@@ -1139,7 +1108,6 @@ class AndroidInspectionDB:
             ).fetchone()
             return self._get_inspection_bundle(conn, insp["id"])
 
-    # ------------------------------------------------------------------ PC-05 / PC-06: ロック分岐・解除依頼 (E019)
     def set_lock_route(self, inspection_id: int, lock_route: str, staff_id: int = 1) -> dict[str, Any]:
         if lock_route not in (LOCK_ROUTE_RESET, LOCK_ROUTE_UNLOCK_REQUEST, LOCK_ROUTE_DEFECTIVE):
             raise DomainRuleError("INVALID_LOCK_ROUTE", f"不正なロック分岐です: {lock_route}")
@@ -1180,7 +1148,6 @@ class AndroidInspectionDB:
         channel: str | None,
         staff_id: int = 1,
     ) -> dict[str, Any]:
-        """R11: application_idがNULLの端末はDRAFTのみ許可。SENT/RESOLVEDは申込連絡先・channel・sent_at必須。"""
         if status not in ("DRAFT", "SENT", "RESOLVED"):
             raise DomainRuleError("INVALID_STATUS", f"不正な状態です: {status}")
 
@@ -1254,9 +1221,7 @@ class AndroidInspectionDB:
             row = conn.execute("SELECT * FROM unlock_requests WHERE id = ?", (req_id,)).fetchone()
             return dict(row)
 
-    # ------------------------------------------------------------------ PC-18: 初期化ジョブ & 消去記録 (E020, E013, R10)
     def start_reset_job(self, inspection_id: int, staff_id: int = 1) -> dict[str, Any]:
-        """R10: 端末ごとにQUEUED/RUNNINGは最大1件、(device_id, attempt_no)はUQ。"""
         with self.connect() as conn:
             insp = self._assert_inspection_editable(conn, inspection_id)
             device_id = insp["device_id"]
@@ -1311,7 +1276,6 @@ class AndroidInspectionDB:
         error_code: str | None = None,
         note: str | None = None,
     ) -> dict[str, Any]:
-        """R10: SUCCEEDED->SUCCESS / FAILED->FAIL / UNKNOWNでは成功記録を作らない。同一トランザクション確定。"""
         if status not in ("SUCCEEDED", "FAILED", "UNKNOWN"):
             raise DomainRuleError("INVALID_RESET_STATUS", f"不正な初期化結果状態です: {status}")
 
@@ -1345,7 +1309,6 @@ class AndroidInspectionDB:
                     )
                     wipe_event_id = int(cur_w.lastrowid)
                 elif status == "UNKNOWN":
-                    # R10: UNKNOWNで成功記録を作らない（UNKNOWN記録のみ、またはNULL）
                     cur_w = conn.execute(
                         """
                         INSERT INTO wipe_events (device_id, target, result, performed_by, performed_at, note)
@@ -1389,7 +1352,6 @@ class AndroidInspectionDB:
             )
             return dict(conn.execute(f"SELECT * FROM {self.jobs_read} AS reset_jobs WHERE id = ?", (job_id,)).fetchone())
 
-    # ------------------------------------------------------------------ PC-07 / PC-08 / PC-09: 検査情報・項目結果 (E005, E006)
     def update_inspection_device_info(
         self,
         inspection_id: int,
@@ -1459,7 +1421,6 @@ class AndroidInspectionDB:
         recorded_by: int | None = None,
         stage_code: str | None = None,
     ) -> dict[str, Any]:
-        """E006 inspection_results へ追記する（R07: 全履歴を保持し、採用判定時にMANUAL最新を優先）。"""
         if source not in VALID_SOURCES:
             raise DomainRuleError("INVALID_SOURCE", f"不正な取得方法です: {source}")
 
@@ -1492,7 +1453,6 @@ class AndroidInspectionDB:
         staff_id: int = 1,
         note: str | None = None,
     ) -> dict[str, Any]:
-        """PC-09: FeliCaデータ消去記録（E013 wipe_events target='FELICA' + E012作業時間）。"""
         if result not in ("SUCCESS", "FAIL", "UNKNOWN"):
             raise DomainRuleError("INVALID_RESULT", f"不正な消去結果です: {result}")
         now = utc_now_iso()
@@ -1514,7 +1474,6 @@ class AndroidInspectionDB:
                     (device_id, result, staff_id, now, note),
                 )
                 wipe_id = int(cur.lastrowid)
-                # FeliCa消去時刻を工程別作業時間にも反映（スライド48処理フロー⑤）
                 conn.execute(
                     """
                     INSERT INTO stage_runs (inspection_id, device_id, staff_id, stage_code, started_at, finished_at)
@@ -1534,7 +1493,6 @@ class AndroidInspectionDB:
             )
             return self._get_inspection_bundle(conn, inspection_id)
 
-    # ------------------------------------------------------------------ E016: Web検査セッション (R12)
     def create_web_session(
         self,
         inspection_id: int,
@@ -1606,9 +1564,6 @@ class AndroidInspectionDB:
         submission_key: str,
         items: list[dict[str, Any]],
     ) -> dict[str, Any]:
-        """R12: 期限検証・全フィールド同時確定・同一キー同一内容再送は既存成功・内容違いは409拒否。
-        R07: 遅延Web結果で手動確定を上書きしない（履歴追記し採用解決でMANUALを優先）。
-        """
         token_hash = sha256_hex(token)
         canonical_payload = json.dumps(
             sorted(
@@ -1634,7 +1589,6 @@ class AndroidInspectionDB:
             if not ws:
                 raise DomainRuleError("SESSION_NOT_FOUND", "Web検査セッションが見つかりません。", 404)
 
-            # 確定済みセッションへの再送チェック（R12）
             if ws["completed_at"] is not None:
                 if ws["submission_key"] == submission_key and ws["payload_hash"] == payload_hash:
                     return {
@@ -1649,7 +1603,6 @@ class AndroidInspectionDB:
                     409,
                 )
 
-            # 期限切れチェック（R12）
             if now > ws["expires_at"]:
                 raise DomainRuleError(
                     "R12_SESSION_EXPIRED",
@@ -1657,7 +1610,6 @@ class AndroidInspectionDB:
                     410,
                 )
 
-            # 送信キー重複チェック（他セッションで使用済みなら拒否）
             dup_key = conn.execute(
                 "SELECT id FROM web_sessions WHERE submission_key = ?", (submission_key,)
             ).fetchone()
@@ -1666,7 +1618,6 @@ class AndroidInspectionDB:
 
             self._assert_inspection_editable(conn, ws["inspection_id"])
 
-            # 結果保存とセッション確定を同一トランザクションで実行（R12）
             for item in items:
                 res = str(item["result"]).upper()
                 if res not in VALID_RESULTS:
@@ -1698,7 +1649,6 @@ class AndroidInspectionDB:
                 "completed_at": now,
             }
 
-    # ------------------------------------------------------------------ R07: 採用結果の解決・検査バンドル取得
     def get_inspection_bundle(self, inspection_id: int) -> dict[str, Any]:
         with self.connect() as conn:
             return self._get_inspection_bundle(conn, inspection_id)
@@ -1799,7 +1749,6 @@ class AndroidInspectionDB:
             "stage_runs": stage_runs,
         }
 
-    # ------------------------------------------------------------------ PC-10 / PC-21: 外観検査 (E007, E008, R06)
     def save_appearance_photo(
         self,
         inspection_id: int,
@@ -1809,10 +1758,6 @@ class AndroidInspectionDB:
         analysis_status: str = "PENDING",
         staff_id: int = 1,
     ) -> dict[str, Any]:
-        """R06: slot_noは1〜12、attempt_noは同枠で撮り直すたびに加算。
-        同じ inspection_id・slot_no で quality_status='ACCEPTED' は最大1枚とし、
-        同一トランザクションで旧画像の採用解除と新画像の保存を行う。
-        """
         if not (1 <= slot_no <= 12):
             raise DomainRuleError("R06_INVALID_SLOT", f"撮影枠スロットは1〜12を指定してください: {slot_no}")
         if quality_status not in ("ACCEPTED", "RETAKE_NEEDED", "SUPERSEDED"):
@@ -1827,7 +1772,6 @@ class AndroidInspectionDB:
             ).fetchone()
             attempt_no = int(max_row["max_att"]) + 1
 
-            # R06: 新規画像が ACCEPTED の場合、同スロットの旧 ACCEPTED を SUPERSEDED へ解除
             if quality_status == "ACCEPTED":
                 conn.execute(
                     """
@@ -1873,7 +1817,6 @@ class AndroidInspectionDB:
         defects: list[dict[str, Any]],
         analysis_status: str = "SUCCEEDED",
     ) -> dict[str, Any]:
-        """E008 defects を保存し、対象 photos 行の analysis_status を更新する。"""
         now = utc_now_iso()
         with self.connect() as conn:
             photo = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
@@ -1914,7 +1857,6 @@ class AndroidInspectionDB:
             return updated_photo
 
     def _load_defects(self, conn: Any, photos: list[dict[str, Any]]) -> None:
-        """MariaDB の JSON と SQLite の傷検出行を同じ形式で返す。"""
         if not photos:
             return
         if self.database_url:
@@ -1932,7 +1874,6 @@ class AndroidInspectionDB:
             by_id[d["photo_id"]]["defects"].append(dict(d))
 
     def update_inspection_ai_grade(self, inspection_id: int, ai_grade: str) -> dict[str, Any]:
-        """E005 inspections.ai_grade を更新する。"""
         grade = ai_grade.strip().upper()
         if grade not in ("A", "B", "C"):
             raise DomainRuleError("INVALID_GRADE", f"AI判定等級は A/B/C を指定してください: {grade}")
@@ -1948,7 +1889,6 @@ class AndroidInspectionDB:
         grade_reason: str | None = None,
         staff_id: int = 1,
     ) -> dict[str, Any]:
-        """PC-10: 確定等級を保存する（DB設計書 E005: AI等級を変更する場合は grade_reason 必須）。"""
         grade = verified_grade.strip().upper()
         if grade not in ("A", "B", "C"):
             raise DomainRuleError("INVALID_GRADE", f"確定等級は A/B/C を指定してください: {grade}")
@@ -2004,7 +1944,6 @@ class AndroidInspectionDB:
             return data
 
     def get_appearance_summary(self, inspection_id: int) -> dict[str, Any]:
-        """PC-10 / PC-21 用：全12スロットの最新画像・採用画像・傷検出一覧・集計を返す。"""
         with self.connect() as conn:
             insp = conn.execute("SELECT * FROM inspections WHERE id = ?", (inspection_id,)).fetchone()
             if not insp:
@@ -2023,7 +1962,6 @@ class AndroidInspectionDB:
             ]
             self._load_defects(conn, all_photos)
 
-            # 各スロットで採用中(ACCEPTED)があればそれ、なければ最新試行を現在表示用にする
             slots: dict[int, dict[str, Any]] = {}
             for p in all_photos:
                 sn = int(p["slot_no"])
@@ -2062,9 +2000,7 @@ class AndroidInspectionDB:
                 "slots": slots,
             }
 
-    # ------------------------------------------------------------------ PC-11 / PC-12: 総合判定・在庫登録 (E009, E011, E017, R03, R04, R08, R09)
     def get_decision_summary(self, inspection_id: int) -> dict[str, Any]:
-        """PC-11 総合判定画面用のサマリー・未確認項目一覧・既存在庫情報を返す。"""
         with self.connect() as conn:
             bundle = self._get_inspection_bundle(conn, inspection_id)
             insp = bundle["inspection"]
@@ -2088,13 +2024,11 @@ class AndroidInspectionDB:
             self._load_defects(conn, photos)
             has_crack = any(d["defect_type"] == "CRACK" for p in photos for d in p["defects"])
 
-            # OS判別（未確認項目の対象をOSに合わせる）
             is_ios = bool(
                 (insp.get("os_version") and "ios" in str(insp["os_version"]).lower())
                 or (insp.get("model_name") and "iphone" in str(insp["model_name"]).lower())
             )
 
-            # 未確認項目チェック（スライド50・PC-11）
             required_checks: list[tuple[str, str, str]] = [
                 ("BATTERY", "バッテリー（内部検査）", "PC-07"),
                 ("WIFI", "Wi-Fi（内部検査）", "PC-07"),
@@ -2126,7 +2060,6 @@ class AndroidInspectionDB:
                     {"item_code": "APPEARANCE", "label": "外観の等級確定（外観検査）", "screen_id": "PC-10"}
                 )
 
-            # 仮査定額があれば買取価格の初期候補として返す
             suggested_buy_yen = None
             if bundle.get("application") and bundle["application"].get("appraisal_amount_yen") is not None:
                 suggested_buy_yen = int(bundle["application"]["appraisal_amount_yen"])
@@ -2161,8 +2094,6 @@ class AndroidInspectionDB:
         sale_grade: str,
         staff_id: int = 1,
     ) -> dict[str, Any]:
-        """PC-11→PC-12: 利用制限照会・在庫・初回履歴を同一トランザクションで保存する（R03/R04/R08/R09）。"""
-        # R08: サーバー側入力検証
         if buy_amount_yen is None or buy_amount_yen < 0:
             raise DomainRuleError("R08_INVALID_BUY_AMOUNT", "買取価格は0以上の整数（円）で入力してください。", 400)
         if sell_amount_yen is None or sell_amount_yen < 0:
@@ -2177,7 +2108,6 @@ class AndroidInspectionDB:
             raise DomainRuleError("R04_INVALID_RESTRICTION", "ネットワーク利用制限の照会結果（○ / △ / × / -）を選択してください。", 400)
         norm_result = norm_map[raw_mark]
 
-        # 未確認項目がないか確認（スライド50処理フロー⑦）
         summary = self.get_decision_summary(inspection_id)
         if summary["inventory"] is not None:
             raise DomainRuleError("R09_ALREADY_REGISTERED", "この端末はすでに在庫に登録済みです。", 409)
@@ -2209,7 +2139,6 @@ class AndroidInspectionDB:
                 """, (inspection_id, carrier_name, norm_result, raw_mark, staff_id, now))
             restriction_check_id = int(cur_rc.lastrowid)
 
-            # 2. 管理番号（先頭ゼロ保持の6桁連番）を採番
             max_row = conn.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM inventory").fetchone()
             next_num = int(max_row["max_id"]) + 1
             inventory_code = f"{next_num:06d}"
@@ -2231,7 +2160,6 @@ class AndroidInspectionDB:
                 """, (device_id, inspection_id, *amounts, staff_id, now, now))
             inventory_id = int(cur_inv.lastrowid)
 
-            # 5. 検査完了・接続状態更新・作業時間終了・監査ログ記録
             conn.execute("UPDATE inspections SET completed_at = ? WHERE id = ?", (now, inspection_id))
             conn.execute(
                 """
@@ -2247,7 +2175,6 @@ class AndroidInspectionDB:
                     UPDATE work_events SET finished_at = ?
                     WHERE case_id = ? AND event_type = 'STAGE' AND finished_at IS NULL
                 """, (now, device_id))
-                # 11テーブル版では監査ログが在庫変更履歴を兼ねる。
                 conn.execute("""
                     INSERT INTO audit_logs
                         (actor_id, actor_type, action_code, target_type, target_id, outcome,
@@ -2277,16 +2204,12 @@ class AndroidInspectionDB:
 
     @staticmethod
     def _resolve_effective_results(raw_results: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """R07: 同じ inspection_id・item_code では MANUAL の最新を優先。
-        MANUALがなければ recorded_at・id の降順で採用する。
-        """
         by_code: dict[str, list[dict[str, Any]]] = {}
         for row in raw_results:
             by_code.setdefault(row["item_code"], []).append(row)
 
         resolved: dict[str, dict[str, Any]] = {}
         for code, rows in by_code.items():
-            # rowsはすでに recorded_at DESC, id DESC 順
             manual_rows = [r for r in rows if r["source"] == SOURCE_MANUAL]
             resolved[code] = manual_rows[0] if manual_rows else rows[0]
         return resolved

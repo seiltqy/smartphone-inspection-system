@@ -1,13 +1,3 @@
-/**
- * 端末側 Web検査ページ（WP-01〜WP-04）自動確認ロジック
- *
- * - タッチ（WP-02）：スマホ画面全体（100vw x 100dvh + Fullscreen API）にマス目を敷き詰め、全マス反応で自動PASS／タイムアウトで自動FAIL
- * - 画面色むら（WP-02）：5色全画面自動シーケンス確認
- * - カメラ・ライト（WP-03）：背面カメラ→ライト点灯→前面カメラの映像輝度・分散・鮮鋭度・QRピント自動解析（iOS切替ウェイト＆videoWidth待機対応）
- * - 音声（WP-03）：クリック時AudioContext事前アンロック＋1000Hz/1600Hzテストトーン再生＆マイクFFT解析（iOS Safari対応）
- * - DBルール R12（submission_key による同一再送冪等性・期限切れ検証）準拠
- */
-
 const params = new URLSearchParams(window.location.search);
 const token = params.get("token") || "";
 
@@ -94,9 +84,6 @@ function renderEnvDiagnostics() {
   }
 }
 
-/**
- * iPhone Safari 対策：ユーザー操作（クリック）の同期コンテキスト内で AudioContext を生成・resume しておく。
- */
 function unlockAudioContext() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -107,7 +94,7 @@ function unlockAudioContext() {
     if (webState.sharedAudioCtx.state === "suspended") {
       webState.sharedAudioCtx.resume().catch(() => {});
     }
-    // 無音バッファを1フレーム再生してiOSのオーディオ出力ロックを確実に解除
+
     const buf = webState.sharedAudioCtx.createBuffer(1, 1, 22050);
     const src = webState.sharedAudioCtx.createBufferSource();
     src.buffer = buf;
@@ -207,7 +194,6 @@ function setPill(id, val) {
   el.className = `status-pill ${val}`;
 }
 
-// ------------------------------------------------------------------ WP-02: 画面5色自動シーケンス
 function markColorChecked(colorKey) {
   if (!colorKey) return;
   webState.checkedColors.add(colorKey);
@@ -270,7 +256,6 @@ async function runAutoColorSequence() {
   closeFullColor();
 }
 
-// ------------------------------------------------------------------ WP-02: 画面全体フルスクリーン タッチ検査
 function stopTouchTimer() {
   if (webState.touchTimer) {
     clearInterval(webState.touchTimer);
@@ -297,7 +282,6 @@ function openFullscreenTouch() {
     overlay.requestFullscreen().catch(() => {});
   }
 
-  // 画面全体のサイズに合わせて端から端まで隙間なくマス目を生成
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const cellTargetPx = 62;
@@ -315,7 +299,6 @@ function openFullscreenTouch() {
     grid.appendChild(cell);
   }
 
-  // 右上「中断」ボタンに覆われるマスだけは押し損ねないよう自動完了扱いにしておく
   requestAnimationFrame(() => {
     const btnRect = abortBtn.getBoundingClientRect();
     let activeCount = 0;
@@ -438,7 +421,6 @@ function abortFullscreenTouch() {
   }
 }
 
-// ------------------------------------------------------------------ WP-03: カメラ・ライト自動判定（iOS Safari安定化済み）
 function stopCamera() {
   if (webState.stream) {
     webState.stream.getTracks().forEach((t) => t.stop());
@@ -459,7 +441,7 @@ async function startCameraStream(facingMode) {
     throw new Error("HTTP接続のためカメラAPIが無効です（HTTPSまたは127.0.0.1が必要）");
   }
   stopCamera();
-  // iPhone Safari ではトラック停止直後に次のカメラを開くと失敗しやすいため解放待機する
+
   await sleep(350);
   webState.facingMode = facingMode;
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -473,7 +455,6 @@ async function startCameraStream(facingMode) {
   video.srcObject = stream;
   await video.play().catch(() => {});
 
-  // videoWidth が 0 のまま描画すると真っ黒フレームになるため最大2.5秒待機
   for (let i = 0; i < 25; i++) {
     if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) break;
     await sleep(100);
@@ -672,7 +653,6 @@ async function toggleTorchManual() {
   }
 }
 
-// ------------------------------------------------------------------ WP-03: 音声（スピーカー＆マイク）自動ループバック判定
 function drawAudioSpectrum(freqArray) {
   const canvas = document.getElementById("audio-meter");
   if (!canvas) return;
@@ -854,7 +834,7 @@ async function runAutoAudioCheck() {
 }
 
 async function runAllAutoFromTop() {
-  // iPhone Safari 対策：クリック直後の同期処理で先に AudioContext をアンロックする
+
   unlockAudioContext();
   openView("WP-03");
   await runAutoCameraCheck();
@@ -862,7 +842,6 @@ async function runAllAutoFromTop() {
   await runAutoAudioCheck();
 }
 
-// ------------------------------------------------------------------ WP-04: 結果送信（R12 冪等再送対応）
 async function submitResults() {
   if (!token) {
     showSubmitFail("URLにセッショントークンがありません。PCのQRコードから開き直してください。");
@@ -915,7 +894,6 @@ function showSubmitFail(message) {
   openView("WP-04");
 }
 
-// ------------------------------------------------------------------ 初期化
 async function init() {
   renderEnvDiagnostics();
 

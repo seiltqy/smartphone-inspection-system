@@ -1,10 +1,3 @@
-"""内部検査フロー用 FastAPI ルーター（Android / iPhone 統合対応）。
-
-PC-03（検査台）〜 PC-09（NFC・FeliCa）、PC-18（初期化）、および端末側Web検査（WP-01〜WP-05）
-のAPIを提供する。接続端末のOSを自動判別し、Android は ADB + Kotlin検査アプリ、
-iPhone は pymobiledevice3（諏訪さん実装）で共通手順のまま検査できる。
-"""
-
 from __future__ import annotations
 
 import socket
@@ -64,14 +57,6 @@ def _lan_ip() -> str:
 
 
 def _resolve_public_base_url(request: Request) -> str:
-    """スマホ用QRコードの公開ベースURLを解決する。
-
-    優先順位:
-    1. 環境変数 / .env の PUBLIC_BASE_URL（Cloudflare Tunnel / VS Code ポート転送等の HTTPS URL）
-    2. リバースプロキシの X-Forwarded-Proto + X-Forwarded-Host
-    3. localhost 以外の Host ヘッダー（LAN IP や独自ドメインで直接アクセス時）
-    4. フォールバック: PC の LAN IP
-    """
     configured = configured_env_value("PUBLIC_BASE_URL")
     if configured:
         return configured.rstrip("/")
@@ -98,7 +83,6 @@ def _detect_os_type(
     os_version: str | None = None,
     ios_client: IosClient | None = None,
 ) -> str:
-    """接続情報・端末情報から OS（ios / android）を自動判別する。"""
     sn = serial_number or ""
     if ios_client and (ios_client.is_demo(sn) or sn in ios_client._serial_to_udid):
         return "ios"
@@ -196,7 +180,6 @@ def create_android_router(
             "manual_test_codes": MANUAL_TEST_ITEM_CODES,
         }
 
-    # ------------------------------------------------------------------ PC-03: 検査台（Android + iPhone 両対応）
     @router.get("/station/devices")
     def list_station_devices(scan: bool = True, station_code: str = "STATION-01"):
         if scan:
@@ -238,7 +221,6 @@ def create_android_router(
         _db.disconnect_station_connection(connection_id)
         return {"ok": True}
 
-    # ------------------------------------------------------------------ PC-04: 申込検索・受付
     @router.get("/applications/search")
     def search_applications(application_no: str | None = None, imei: str | None = None):
         rows = _db.search_applications(application_no=application_no, imei=imei)
@@ -279,7 +261,6 @@ def create_android_router(
         except DomainRuleError as exc:
             raise _handle_domain_error(exc)
 
-    # ------------------------------------------------------------------ 検査詳細取得
     @router.get("/inspections/{inspection_id}")
     def get_inspection(inspection_id: int):
         try:
@@ -288,7 +269,6 @@ def create_android_router(
         except DomainRuleError as exc:
             raise _handle_domain_error(exc)
 
-    # ------------------------------------------------------------------ PC-05 / PC-06: ロック確認・解除依頼
     @router.post("/inspections/{inspection_id}/lock-check")
     def run_lock_check(inspection_id: int):
         try:
@@ -363,7 +343,6 @@ def create_android_router(
         except DomainRuleError as exc:
             raise _handle_domain_error(exc)
 
-    # ------------------------------------------------------------------ PC-18: 初期化
     @router.post("/inspections/{inspection_id}/reset")
     def execute_reset(inspection_id: int, body: ResetExecuteRequest):
         try:
@@ -396,7 +375,6 @@ def create_android_router(
         )
         return {"reset_job": finished, "bundle": _attach_os_to_bundle(_db.get_inspection_bundle(inspection_id), _ios)}
 
-    # ------------------------------------------------------------------ PC-07: 内部検査（Android: ADB / iPhone: pymobiledevice3）
     @router.post("/inspections/{inspection_id}/internal-scan")
     def run_internal_scan(inspection_id: int, body: InternalScanRequest, request: Request):
         try:
@@ -456,7 +434,6 @@ def create_android_router(
 
     @router.post("/inspections/{inspection_id}/app-result")
     def receive_companion_app_result(inspection_id: int, payload: CompanionAppPayload):
-        """Android Kotlin検査アプリから直接POSTされた検査結果をDBへ反映する。"""
         try:
             _db.update_inspection_device_info(
                 inspection_id=inspection_id,
@@ -513,7 +490,6 @@ def create_android_router(
         except DomainRuleError as exc:
             raise _handle_domain_error(exc)
 
-    # ------------------------------------------------------------------ PC-08: 動作テスト（Webセッション発行・手動項目保存）
     @router.post("/inspections/{inspection_id}/web-sessions")
     def create_web_session(inspection_id: int, body: WebSessionCreateRequest, request: Request):
         try:
@@ -559,7 +535,6 @@ def create_android_router(
         except DomainRuleError as exc:
             raise _handle_domain_error(exc)
 
-    # ------------------------------------------------------------------ PC-09: NFC・FeliCa
     @router.post("/inspections/{inspection_id}/felica-read")
     def read_felica(inspection_id: int, body: FelicaReadRequest):
         try:
@@ -643,7 +618,6 @@ def create_android_router(
             return {"ok": True, "message": "iPhoneはUSBデバッグ設定がないため操作不要です。"}
         return _adb.disable_usb_debugging(serial)
 
-    # ------------------------------------------------------------------ PC-11 / PC-12: 総合判定・在庫登録
     @router.get("/inspections/{inspection_id}/decision-summary")
     def get_decision_summary(inspection_id: int):
         try:
@@ -668,7 +642,6 @@ def create_android_router(
         except DomainRuleError as exc:
             raise _handle_domain_error(exc)
 
-    # ------------------------------------------------------------------ WP-01〜WP-05: 端末側 Web検査API
     @router.get("/web-sessions/{token}")
     def get_web_session(token: str):
         try:

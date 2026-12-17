@@ -13,10 +13,8 @@
       <span class="wp-badge" id="wp-badge">WP-01</span>
     </div>
 
-    <!-- 環境診断バナー（HTTPS未対応・iPhone Safari制約などを自動表示） -->
     <div id="env-alert" class="auto-banner warn hidden"></div>
 
-    <!-- ==================== WP-01: Web検査一覧 ==================== -->
     <section id="view-WP-01" class="wp-view">
       <div class="card">
         <div class="meta-row">検査対象：<strong id="dev-model">読込中...</strong></div>
@@ -65,7 +63,6 @@
       <button class="btn btn-primary" id="btn-submit-all">結果を送信</button>
     </section>
 
-    <!-- ==================== WP-02: 画面・タッチ検査 ==================== -->
     <section id="view-WP-02" class="wp-view hidden">
       <div class="card">
         <h3>画面の色むらを確認してください</h3>
@@ -109,7 +106,6 @@
       <button class="btn btn-primary" onclick="openView('WP-01')">結果を保存して検査一覧へ</button>
     </section>
 
-    <!-- ==================== WP-03: カメラと音声の確認（自動判定） ==================== -->
     <section id="view-WP-03" class="wp-view hidden">
       <div class="card">
         <h3>カメラ・ライト（自動判定）</h3>
@@ -166,7 +162,6 @@
       <button class="btn btn-primary" onclick="closeCameraAndReturn()">結果を保存して検査一覧へ</button>
     </section>
 
-    <!-- ==================== WP-04: Web検査の送信結果 ==================== -->
     <section id="view-WP-04" class="wp-view hidden">
       <div class="card" id="result-ok-card">
         <h2 style="color: #1b5e20; margin-top: 0;">検査結果を送信しました</h2>
@@ -187,12 +182,10 @@
     </section>
   </div>
 
-  <!-- 全画面単色オーバーレイ -->
   <div id="fullscreen-color" class="fullscreen-color hidden" onclick="handleFullColorTap()">
     <div class="fullscreen-hint" id="fullscreen-hint">画面をタップすると戻ります</div>
   </div>
 
-  <!-- 画面全体フルスクリーン タッチ検査オーバーレイ -->
   <div id="fullscreen-touch" class="fullscreen-touch hidden">
     <div id="fullscreen-touch-grid" class="fullscreen-touch-grid"></div>
     <div class="touch-hud" id="touch-hud">

@@ -1,10 +1,3 @@
-"""iPhone 内部検査・pymobiledevice3 制御モジュール。
-
-諏訪さん作成の `v1_check.py`（pymobiledevice3 による端末情報・バッテリー・MDM・監視・
-ジェイルブレイク・パスコード・技術適格・充電端子・SIM認識・Wi-Fiの自動判定ロジック）を
-バックエンドAPIおよびPC/Web画面から Android と共通手順で呼び出せる形に統合したモジュール。
-"""
-
 from __future__ import annotations
 
 import json
@@ -129,7 +122,6 @@ def parse_json_output(text: str) -> Any:
     return json.loads(text[start:])
 
 
-# ------------------------------------------------------------------ 諏訪さん実装の自動判定ロジック
 def check_passcode(info: dict[str, Any], err: str | None) -> tuple[str | None, str, str]:
     if not info and err and re.search(r"passcode|password", err, re.IGNORECASE):
         return ("ロック中で読めない", "あり", "パスコードがわからないと「信頼」できず、USBでは読めない")
@@ -198,7 +190,6 @@ def _verdict_to_result(verdict: str) -> str:
 
 
 class IosClient:
-    """pymobiledevice3 実機およびデモiPhone端末を統合管理するクライアント。"""
 
     def __init__(self, exe_path: str | None = None, timeout: int = TIMEOUT):
         self.exe_path = exe_path if exe_path is not None else shutil.which("pymobiledevice3")
@@ -265,7 +256,6 @@ class IosClient:
             raise IosError(lines[-1] if lines else f"終了コード {proc.returncode}")
         return parse_json_output(out)
 
-    # ------------------------------------------------------------------ 端末検出
     def list_devices(self) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         if self.exe_path:
@@ -301,7 +291,6 @@ class IosClient:
             results.append(dict(demo))
         return results
 
-    # ------------------------------------------------------------------ 端末データ一括読込（v1_check準拠）
     def _read_raw_bundle(self, identifier: str) -> tuple[dict[str, Any], dict[str, str]]:
         if self.is_demo(identifier):
             d = self._demo_devices.get(identifier) or self.register_demo_device({"serial_number": identifier})
@@ -402,7 +391,6 @@ class IosClient:
             "is_demo": self.is_demo(identifier),
         }
 
-    # ------------------------------------------------------------------ PC-05: ロック確認
     def check_locks(self, identifier: str) -> dict[str, Any]:
         raw, errors = self._read_raw_bundle(identifier)
         info = raw["info"]
@@ -452,7 +440,6 @@ class IosClient:
             ],
         }
 
-    # ------------------------------------------------------------------ PC-18: 初期化
     def factory_reset(
         self,
         identifier: str,
@@ -468,7 +455,6 @@ class IosClient:
             "note": f"iPhone初期化記録完了（{mode}モード。iPhone実機は「設定 ＞ 一般 ＞ 転送またはiPhoneをリセット」またはApple Configuratorで実施）",
         }
 
-    # ------------------------------------------------------------------ PC-07: 自動内部検査（諏訪さんv1_checkロジック統合）
     def run_internal_auto_scan(self, identifier: str) -> dict[str, Any]:
         raw, errors = self._read_raw_bundle(identifier)
         info = raw["info"]
@@ -477,7 +463,6 @@ class IosClient:
 
         items: list[dict[str, Any]] = []
 
-        # 1. バッテリー
         cands = battery_candidates(raw["bat"])
         bat_pct = basic.get("battery_pct")
         cyc = basic.get("cycle_count")
@@ -490,7 +475,6 @@ class IosClient:
             bat_val = "取得不可"
         items.append({"item_code": "BATTERY", "result": bat_res, "value_text": bat_val, "note": cand_note or "pymobiledevice3"})
 
-        # 2. MDM / 監視（Supervised）
         items.append(
             {
                 "item_code": "MDM",
@@ -500,7 +484,6 @@ class IosClient:
             }
         )
 
-        # 3. ジェイルブレイク
         apps = raw["apps"]
         if isinstance(apps, dict):
             hits = sorted({name for bid, name in JAILBREAK_APPS.items() if bid in apps})
@@ -511,7 +494,6 @@ class IosClient:
             jb_val = errors.get("ジェイルブレイク", "取得不可")
         items.append({"item_code": "JAILBREAK_ROOT", "result": jb_res, "value_text": jb_val, "note": "pymobiledevice3 apps list"})
 
-        # 4. 技術適格（check_region）
         reg_val, reg_verdict, reg_note = check_region(info)
         items.append(
             {
@@ -522,7 +504,6 @@ class IosClient:
             }
         )
 
-        # 5. アクティベーションロック（iPhoneは手動確認項目）
         items.append(
             {
                 "item_code": "ACTIVATION_LOCK",
@@ -532,7 +513,6 @@ class IosClient:
             }
         )
 
-        # 6. SIMロック（目安）
         items.append(
             {
                 "item_code": "SIM_LOCK",
@@ -542,7 +522,6 @@ class IosClient:
             }
         )
 
-        # 7. 充電端子（check_connector）
         con_val, con_verdict, con_note = check_connector(raw["bat"], errors.get("バッテリー"))
         items.append(
             {
@@ -553,7 +532,6 @@ class IosClient:
             }
         )
 
-        # 8. Wi-Fi（check_wifi）
         wifi_val, wifi_verdict, wifi_note = check_wifi(raw["wifi"], info, errors.get("Wi-Fi"))
         items.append(
             {
@@ -564,7 +542,6 @@ class IosClient:
             }
         )
 
-        # 9. SIM認識（check_sim）
         sim_val, sim_verdict, sim_note = check_sim(info)
         items.append(
             {
@@ -575,7 +552,6 @@ class IosClient:
             }
         )
 
-        # 10. iPhoneでは動作テスト／手動で確認する項目（スライド52準拠）
         items.append(
             {"item_code": "SPEAKER", "result": RESULT_UNKNOWN, "value_text": "動作テストで確認（Web検査）", "note": "iPhoneはWeb検査で確認"}
         )
@@ -588,7 +564,6 @@ class IosClient:
         items.append(
             {"item_code": "CELLULAR_4G_LTE", "result": RESULT_UNKNOWN, "value_text": "動作テスト画面で手動確認", "note": "iPhone手動項目"}
         )
-        # 11. FeliCaはiPhoneではNFCタグで代用（スライド53）
         items.append(
             {
                 "item_code": "FELICA",

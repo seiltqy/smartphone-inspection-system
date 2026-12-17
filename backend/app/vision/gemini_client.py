@@ -1,10 +1,3 @@
-"""Gemini Vision REST API クライアント（外観検査の傷・割れ・へこみ検出）。
-
-- 環境変数または `.env` の `GEMINI_API_KEY` を読み込み、`httpx` で直接 Gemini API を呼び出す。
-- 元画像＋OpenCV傷強調画像の2枚を同時送信し、DB設計書 E008 (`defects`) と完全一致する
-  構造化JSON（種別・正規化座標 x, y, width, height・信頼度）を取得する。
-"""
-
 from __future__ import annotations
 
 import base64
@@ -59,10 +52,6 @@ def get_gemini_model() -> str:
 
 
 def detect_defects_with_gemini(image_path: Path, slot_no: int) -> dict[str, Any] | None:
-    """Gemini Vision API で1枚の写真から傷・割れ・へこみを検出する。
-
-    APIキー未設定または通信エラー時は None を返し、呼び出し元がローカル検出へフォールバックできるようにする。
-    """
     api_key = configured_env_value("GEMINI_API_KEY")
     if not api_key:
         return None

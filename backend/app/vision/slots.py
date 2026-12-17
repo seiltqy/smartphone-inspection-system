@@ -1,8 +1,3 @@
-"""外観検査の12撮影スロット定義（スライド59・PC-10・PC-21準拠）。
-
-6面（前面・背面・上・下・左・右） × 2照明（上からの光・横からの低い光）＝ 12枚。
-"""
-
 from __future__ import annotations
 
 FACES = [
@@ -19,7 +14,6 @@ LIGHTS = [
     {"code": "SIDE", "label": "横からの低い光"},
 ]
 
-# スライド59の表と同じ番号付け（1・2 前面、3・4 背面、5・6 上、7・8 下、9・10 左、11・12 右）
 SLOT_DEFINITIONS: dict[int, dict[str, str | int]] = {}
 _slot = 1
 for _face in FACES:

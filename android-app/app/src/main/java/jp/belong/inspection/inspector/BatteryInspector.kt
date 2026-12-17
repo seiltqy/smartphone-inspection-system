@@ -16,11 +16,6 @@ data class BatteryInfoResult(
     val isCharging: Boolean
 )
 
-/**
- * バッテリー劣化度（最大容量率）・充放電回数・健康状態を取得する。
- * Android 14 (API 34) 以降の BatteryManager.EXTRA_CYCLE_COUNT に対応し、
- * 機種によっては sysfs からの読み取りもフォールバック試行する。
- */
 object BatteryInspector {
 
     fun inspect(context: Context): BatteryInfoResult {
@@ -47,7 +42,6 @@ object BatteryInspector {
             else -> "不明"
         }
 
-        // Android 14+ 公式充放電回数
         var cycleCount: Int? = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val rawCycle = intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1) ?: -1
@@ -59,7 +53,6 @@ object BatteryInspector {
             cycleCount = readSysfsInt("/sys/class/power_supply/battery/cycle_count")
         }
 
-        // 最大容量率（%）の推定（sysfs charge_full / charge_full_design）
         var maxCapacityPct: Int? = null
         val chargeFull = readSysfsInt("/sys/class/power_supply/battery/charge_full")
         val chargeDesign = readSysfsInt("/sys/class/power_supply/battery/charge_full_design")

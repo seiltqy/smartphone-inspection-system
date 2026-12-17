@@ -1,5 +1,3 @@
-"""中古スマートフォン検査・査定システム FastAPI エントリーポイント。"""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -30,13 +28,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 共通DBインスタンスを内部検査・外観検査ルーターで共有
 _shared_db = AndroidInspectionDB()
 app.include_router(create_android_router(db=_shared_db))
 app.include_router(create_vision_router(db=_shared_db))
 app.mount("/seller", create_prescan_app(db=_shared_db))
 
-# デモの検査データはサーバープロセス単位で分離し、XAMPPには書き込まない。
 demo_dir = TemporaryDirectory(prefix="pc-inspection-demo-")
 demo_db = AndroidInspectionDB(Path(demo_dir.name) / "demo.sqlite3")
 app.include_router(create_android_router(db=demo_db, demo=True), prefix="/demo")
@@ -48,13 +44,11 @@ app.include_router(
 
 @app.get("/health")
 def health_check():
-    """サーバー稼働確認用エンドポイント。"""
     return {"status": "ok"}
 
 
 @app.get("/")
 def root_redirect():
-    """トップアクセス時はPCホーム（PC-02）へリダイレクト。"""
     return RedirectResponse(url="/pc/index.html")
 
 

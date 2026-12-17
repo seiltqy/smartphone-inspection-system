@@ -1,10 +1,3 @@
-"""外観検査（PC-10 / PC-21）用 FastAPI ルーター。
-
-- 6面×2光（12スロット）の写真取り込み・暗さ/ブレ品質チェック・傷検出（Gemini Vision API＋ローカルフォールバック）
-- にこスマ基準（A/B/C）自動判定と検査員による確定（変更時は理由必須）
-- PC-21 用の元画像／傷強調画像配信
-"""
-
 from __future__ import annotations
 
 import base64
@@ -41,8 +34,8 @@ class PhotoUploadRequest(BaseModel):
 
 
 class DemoCaptureRequest(BaseModel):
-    scenario: str = Field(default="grade_b")  # grade_a / grade_b / grade_c
-    slot_no: int | None = Field(default=None, ge=1, le=12)  # 指定時はそのスロットだけ撮り直し
+    scenario: str = Field(default="grade_b")
+    slot_no: int | None = Field(default=None, ge=1, le=12)
     staff_id: int = 1
 
 
@@ -152,7 +145,6 @@ def create_vision_router(
 
     @router.post("/inspections/{inspection_id}/photos")
     def upload_and_analyze_photo(inspection_id: int, body: PhotoUploadRequest):
-        """1スロット分の写真を保存し、暗さ/ブレ判定→傷検出→AI等級再計算を行う。"""
         try:
             raw_bytes = _decode_data_url_or_b64(body.image_base64)
         except Exception as exc:
@@ -191,12 +183,10 @@ def create_vision_router(
 
     @router.post("/inspections/{inspection_id}/demo-capture")
     def demo_capture(inspection_id: int, body: DemoCaptureRequest):
-        """撮影ボックスなしで PC-10 / PC-21 を動作確認できる見本画像の一括撮影または1枠撮り直し。"""
         slots_to_capture = [body.slot_no] if body.slot_no else list(range(1, 13))
         engines_used: set[str] = set()
         try:
             for slot_no in slots_to_capture:
-                # 1スロットだけ撮り直す場合は綺麗な画像（grade_a相当）に改善する
                 eff_scenario = "grade_a" if (body.slot_no is not None and body.scenario == "retake_clean") else body.scenario
                 rel_key = f"inspections/{inspection_id}/demo_slot_{slot_no:02d}_{uuid.uuid4().hex[:8]}.jpg"
                 dest_path = _storage / rel_key
@@ -228,7 +218,6 @@ def create_vision_router(
 
     @router.post("/inspections/{inspection_id}/analyze")
     def reanalyze_all(inspection_id: int):
-        """現在の採用画像をすべて再解析してAI等級を再算出する。"""
         try:
             summary = _db.get_appearance_summary(inspection_id)
             engines_used: set[str] = set()
@@ -248,7 +237,6 @@ def create_vision_router(
 
     @router.post("/inspections/{inspection_id}/confirm-grade")
     def confirm_grade(inspection_id: int, body: ConfirmGradeRequest):
-        """PC-10: 確定等級（A/B/C）と変更理由を保存する（AI等級変更時は理由必須）。"""
         try:
             bundle = _db.confirm_appearance_grade(
                 inspection_id=inspection_id,
@@ -263,7 +251,6 @@ def create_vision_router(
 
     @router.get("/photos/{photo_id}/image")
     def get_photo_image(photo_id: int, enhanced: bool = False):
-        """PC-10 サムネイルおよび PC-21 拡大表示用の画像を配信する。"""
         photo = _db.get_photo_by_id(photo_id)
         if not photo:
             raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "画像が見つかりません。"})

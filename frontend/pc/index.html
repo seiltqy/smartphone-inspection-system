@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="./styles.css?v=pc01-2" />
 </head>
 <body>
-  <!-- PC-01: 初期表示ではログイン画面だけを表示する -->
+
   <main id="screen-PC-01" aria-labelledby="login-title">
     <form id="admin-login">
       <div class="login-brand">
@@ -27,7 +27,7 @@
     </form>
   </main>
   <div class="layout hidden" id="pc-layout">
-    <!-- 左サイドバー（画面レイアウト資料共通） -->
+
     <aside class="sidebar">
       <div class="brand">
         検品システム
@@ -47,9 +47,8 @@
       </div>
     </aside>
 
-    <!-- メインエリア -->
     <main class="main">
-      <!-- 工程ステッパー（PC-04〜PC-11共通） -->
+
       <header class="stepper-bar hidden" id="stepper-bar">
         <button class="step-pill" data-screen="PC-04">受付</button>
         <span class="step-arrow">▶</span>
@@ -70,7 +69,6 @@
       <div class="content">
         <div id="global-alert" class="alert hidden"></div>
 
-        <!-- PC-02: ホーム -->
         <section id="screen-PC-02" class="screen" aria-labelledby="home-title">
           <h1 class="page-title" id="home-title">ホーム</h1>
           <dl class="home-metrics">
@@ -86,7 +84,7 @@
             <tbody id="home-devices"><tr><td colspan="5">読み込み中…</td></tr></tbody>
           </table></div>
         </section>
-        <!-- PC-13: 在庫一覧 -->
+
         <section id="screen-PC-13" class="screen hidden" aria-labelledby="inventory-title">
           <div class="page-header">
             <h1 class="page-title" id="inventory-title">在庫一覧</h1>
@@ -131,7 +129,6 @@
           </dialog>
         </section>
 
-        <!-- PC-15: 作業時間 -->
         <section id="screen-PC-15" class="screen hidden" aria-labelledby="work-title">
           <div class="page-header"><h1 class="page-title" id="work-title">作業時間</h1></div>
           <form id="work-search" role="search" aria-label="作業時間の検索">
@@ -174,7 +171,6 @@
           </div>
         </section>
 
-        <!-- PC-16: ユーザーと権限 -->
         <section id="screen-PC-16" class="screen hidden" aria-labelledby="users-title">
           <div class="page-header">
             <h1 class="page-title" id="users-title">ユーザーと権限</h1>
@@ -197,7 +193,7 @@
             </div>
           </div>
         </section>
-        <!-- PC-19・PC-20: 追加・編集で共通の入力欄 -->
+
         <section id="screen-user-form" class="screen hidden" aria-labelledby="user-form-title">
           <div class="page-header"><h1 class="page-title" id="user-form-title"></h1></div>
           <form class="card" id="user-form" novalidate>
@@ -216,7 +212,6 @@
           </form>
         </section>
 
-        <!-- PC-03: 検査台 -->
         <section id="screen-PC-03" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">検査台（つないだ端末の一覧）</h1>
@@ -250,7 +245,6 @@
           </p>
         </section>
 
-        <!-- ==================== PC-04: 受付（申込の呼び出し） ==================== -->
         <section id="screen-PC-04" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">受付（申込の呼び出し）</h1>
@@ -308,7 +302,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-05: ロックの確認と振り分け ==================== -->
         <section id="screen-PC-05" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">ロックの確認と振り分け</h1>
@@ -347,7 +340,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-06: 解除依頼と保留 ==================== -->
         <section id="screen-PC-06" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">解除依頼と保留</h1>
@@ -397,7 +389,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-18: 初期化の実行結果 ==================== -->
         <section id="screen-PC-18" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">初期化の実行結果</h1>
@@ -437,7 +428,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-07: 内部検査（端末情報・セキュリティ） ==================== -->
         <section id="screen-PC-07" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">内部検査（端末情報・セキュリティ）</h1>
@@ -483,7 +473,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-08: 動作テスト（Web検査・手動の確認） ==================== -->
         <section id="screen-PC-08" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">動作テスト（Web検査・手動の確認）</h1>
@@ -543,7 +532,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-09: NFC・FeliCa（データ消去の確認） ==================== -->
         <section id="screen-PC-09" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">NFC・FeliCa（データ消去の確認）</h1>
@@ -598,7 +586,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-10: 外観検査（撮影・自動判定・確定） ==================== -->
         <section id="screen-PC-10" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">外観検査（撮影・自動判定・確定）</h1>
@@ -610,7 +597,7 @@
           </div>
 
           <div class="vision-layout">
-            <!-- 左：12枚撮影グリッド・自動判定・確定操作 -->
+
             <div>
               <div class="card">
                 <h3 id="vision-capture-title">撮影（12枚中 0枚）</h3>
@@ -664,7 +651,6 @@
               </div>
             </div>
 
-            <!-- 右：選択面のプレビューと傷バウンディングボックス -->
             <div class="card">
               <h3 id="vision-preview-title">前面（横からの低い光）</h3>
               <div class="preview-stage" id="vision-preview-stage">
@@ -682,7 +668,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-21: 外観写真の拡大 ==================== -->
         <section id="screen-PC-21" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title" id="pc21-title">外観写真の拡大</h1>
@@ -727,7 +712,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-11: 総合判定・在庫登録 ==================== -->
         <section id="screen-PC-11" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">総合判定・在庫登録</h1>
@@ -800,7 +784,6 @@
             </div>
           </div>
 
-          <!-- 未確認項目の警告枠（資料PC-11点線ボックス準拠） -->
           <div id="dec-unconfirmed-box" class="unconfirmed-box hidden">
             <div>
               <strong>未確認の項目があるため登録できません：</strong>
@@ -817,7 +800,6 @@
           </div>
         </section>
 
-        <!-- ==================== PC-12: 登録の完了（管理番号） ==================== -->
         <section id="screen-PC-12" class="screen hidden">
           <div class="page-header">
             <h1 class="page-title">登録の完了（管理番号）</h1>

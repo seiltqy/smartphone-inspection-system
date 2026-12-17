@@ -1,9 +1,3 @@
-"""Android FeliCa（おサイフケータイ）検査用 PaSoRi RC-S300 連携モジュール。
-
-既存の技術検証スクリプト `v7_check.py` の PC/SC (`pyscard`) 読み取り仕様をバックエンドAPIから
-呼び出せる形に整理したもの。PaSoRi未接続またはデモ指定時は見本IDmを返却する。
-"""
-
 from __future__ import annotations
 
 import time
@@ -33,7 +27,6 @@ def _card_kind(atr: bytes | list[int]) -> str:
 
 
 def read_felica_idm(timeout_seconds: int = 10, demo: bool = False) -> dict[str, Any]:
-    """PaSoRiからFeliCaのIDm（8バイト）を読み取る。"""
     if demo:
         return {
             "ok": True,

@@ -1,5 +1,3 @@
-"""Android内部検査API用のPydanticスキーマ定義。"""
-
 from __future__ import annotations
 
 from typing import Any

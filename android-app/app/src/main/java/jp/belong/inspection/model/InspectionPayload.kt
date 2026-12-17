@@ -17,10 +17,6 @@ data class ExtraCheckItem(
     }
 }
 
-/**
- * PC側 FastAPI (`POST /api/android/inspections/{id}/app-result`) の
- * CompanionAppPayload スキーマと完全一致するデータモデル。
- */
 data class InspectionPayload(
     val serialNumber: String?,
     val modelName: String?,

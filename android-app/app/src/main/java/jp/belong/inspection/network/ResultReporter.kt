@@ -14,11 +14,6 @@ data class ReportStatus(
     val httpMessage: String
 )
 
-/**
- * 検査結果を以下の2経路で検査PCへ連携する：
- * 1. アプリ外部領域 `inspection_result.json` へ保存（ADBでPC側から確実に読み取り可能）
- * 2. `adb reverse tcp:8000 tcp:8000` 経由またはLAN経由でPC側FastAPIへHTTP POST送信
- */
 object ResultReporter {
 
     suspend fun report(

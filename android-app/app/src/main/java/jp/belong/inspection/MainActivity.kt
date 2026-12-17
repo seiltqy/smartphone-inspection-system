@@ -18,11 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/**
- * 中古スマホ Android内部検査アプリ メイン画面。
- * PC側ADBから `--ei inspection_id <ID> --es callback_url <URL> --ez auto_run true` で起動されると、
- * 自動でバッテリー・端末情報・スピーカー/マイクのループバック検査を実行してPCへ結果を返す。
- */
 class MainActivity : AppCompatActivity() {
 
     private val scope = CoroutineScope(Dispatchers.Main + Job())
