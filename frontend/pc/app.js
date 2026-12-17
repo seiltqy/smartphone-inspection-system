@@ -375,7 +375,7 @@ async function searchApplications({ applicationNo = "", imei = "" } = {}) {
     const tbody = document.getElementById("app-search-body");
     const rows = data.applications || [];
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted">該当する申込が見つかりませんでした。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="muted">該当する申込が見つかりませんでした。</td></tr>`;
       return;
     }
     tbody.innerHTML = rows
@@ -389,6 +389,7 @@ async function searchApplications({ applicationNo = "", imei = "" } = {}) {
             <td>${escapeHtml(a.model_name)} ${a.capacity_gb}GB</td>
             <td>${escapeHtml(a.grade || "-")}</td>
             <td>${a.amount_yen != null ? `${Number(a.amount_yen).toLocaleString()}円` : "-"}</td>
+            <td>${a.prescan_photo_count > 0 ? `<span class="badge badge-ok">あり</span>` : `<span class="badge badge-na">なし</span>`}</td>
             <td>${escapeHtml((a.submitted_at || "").slice(0, 10))}</td>
             <td>
               <button class="btn btn-sm btn-primary" ${disabled} onclick="confirmReception(${a.id})">${label}</button>
